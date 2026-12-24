@@ -24,14 +24,9 @@ public enum DictationFormatter {
         }
 
         // Strip verbal fillers when spoken as standalone words
-        let fillerPatterns = [
-            #"(?i)\b(?:um+|uh+|erm+|hmm+)\b[,\s]*"#,
-            #"(?i)(?:^|,\s*)\byou know\b[,\s]*"#,
-            #"(?i)(?:^|,\s*)\bi mean\b[,\s]*"#,
-        ]
-        for pattern in fillerPatterns {
-            text = replacing(text, pattern: pattern, with: " ")
-        }
+        text = replacing(text, pattern: #"(?i)\b(?:um+|uh+|erm+|hmm+)\b[,\s]*"#, with: " ")
+        text = replacing(text, pattern: #"(?i)(^|,)\s*\byou know\b[,\s]*"#, with: "$1 ")
+        text = replacing(text, pattern: #"(?i)(^|,)\s*\bi mean\b[,\s]*"#, with: "$1 ")
 
         // Normalize whitespace around punctuation while preserving newlines
         text = replacing(text, pattern: #"[ \t]{2,}"#, with: " ")
