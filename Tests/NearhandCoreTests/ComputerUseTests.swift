@@ -68,13 +68,13 @@ final class ComputerUseTests: XCTestCase {
         let elements = [
             UIElementNode(id: "e1", role: "AXStaticText", label: "Save draft note", isInteractive: false),
             UIElementNode(id: "e2", role: "AXButton", label: "Save", frame: CGRect(x: 100, y: 200, width: 80, height: 30), isEnabled: true),
-            UIElementNode(id: "e3", role: "AXButton", label: "Disabled Save", frame: CGRect(x: 10, y: 10, width: 80, height: 30), isEnabled: false),
+            UIElementNode(id: "e3", role: "AXButton", label: "Archive", frame: CGRect(x: 10, y: 10, width: 80, height: 30), isEnabled: false),
             UIElementNode(id: "e4", role: "AXTextField", label: "Search flights", frame: CGRect(x: 300, y: 50, width: 200, height: 28), isEnabled: true),
         ]
 
         XCTAssertEqual(UITreeMatcher.findBest(query: "Save", in: elements)?.id, "e2")
         XCTAssertEqual(UITreeMatcher.findBest(query: "flight", in: elements)?.id, "e4")
-        XCTAssertNil(UITreeMatcher.findBest(query: "Disabled Save", in: elements))
+        XCTAssertNil(UITreeMatcher.findBest(query: "Archive", in: elements))
 
         let regions = [
             OCRRegion(text: "Continue", confidence: 0.99, normalizedBounds: CGRect(x: 0.4, y: 0.1, width: 0.2, height: 0.1)),

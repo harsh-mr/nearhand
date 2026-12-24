@@ -56,9 +56,9 @@ final class EcosystemTests: XCTestCase {
         let audit = ControlAuditLog(fileURL: dir.appendingPathComponent("audit.jsonl"))
         let proposals = organizer.previewOrganize(folder: dir)
         XCTAssertEqual(proposals.count, 3)
-        XCTAssertTrue(proposals.contains { $0.category == "Receipts" && $0.sourcePath == receipt.path })
-        XCTAssertTrue(proposals.contains { $0.category == "Travel" && $0.sourcePath == ticket.path })
-        XCTAssertTrue(proposals.contains { $0.category == "Screenshots" && $0.sourcePath == shot.path })
+        XCTAssertTrue(proposals.contains { $0.category == "Receipts" && URL(fileURLWithPath: $0.sourcePath).resolvingSymlinksInPath().path == receipt.resolvingSymlinksInPath().path })
+        XCTAssertTrue(proposals.contains { $0.category == "Travel" && URL(fileURLWithPath: $0.sourcePath).resolvingSymlinksInPath().path == ticket.resolvingSymlinksInPath().path })
+        XCTAssertTrue(proposals.contains { $0.category == "Screenshots" && URL(fileURLWithPath: $0.sourcePath).resolvingSymlinksInPath().path == shot.resolvingSymlinksInPath().path })
 
         // Refuses when unapproved
         XCTAssertThrowsError(try organizer.applyProposals(proposals, approved: false, auditLog: audit))
