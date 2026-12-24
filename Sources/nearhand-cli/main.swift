@@ -9,19 +9,38 @@ func flagValue(_ name: String) -> String? {
     return args[idx + 1]
 }
 
+func runAsync(_ body: @escaping @Sendable () async -> Void) {
+    let semaphore = DispatchSemaphore(value: 0)
+    Task {
+        await body()
+        semaphore.signal()
+    }
+    semaphore.wait()
+}
+
 switch command {
 case "doctor":
     let config = NearhandConfig.load()
     let dbURL = NearhandConfig.defaultDatabaseURL
+    let brain = UnifiedLocalBrain(endpoint: config.localBrainEndpoint, model: config.localBrainModel)
     let dbStatus: String
     if let store = try? SQLiteStore(url: dbURL) {
         dbStatus = "OK (\(store.count()) items at \(dbURL.path))"
     } else {
         dbStatus = "Not initialized yet"
     }
-    print("Nearhand Doctor (Phases 1–4)")
+    let systemAudioReady: Bool
+    if #available(macOS 14.2, *) {
+        systemAudioReady = true
+    } else {
+        systemAudioReady = false
+    }
+    print("Nearhand Doctor (v0.3 · Full Local AI Agent)")
     print("- macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)")
     print("- Accessibility trusted: \(ScreenContextReader.isAccessibilityTrusted)")
+    print("- Screen Recording permission: \(ScreenVisionFallback.hasScreenRecordingPermission)")
+    print("- System Audio Tap supported (macOS 14.2+): \(systemAudioReady)")
+    print("- Active AI Brain: \(brain.statusDescription())")
     print("- Shortcuts: Smart Paste \(config.hotkey.displayLabel) | Ask \(config.askHotkey.displayLabel) | Dictate \(config.dictationHotkey.displayLabel)")
     print("- Config: \(NearhandConfig.configFileURL.path)")
     print("- Database: \(dbStatus)")
@@ -31,7 +50,7 @@ case "doctor":
         let valid = (try? LoopbackLLMBrain(endpointString: endpoint, model: config.localBrainModel)) != nil
         print("- Local LLM endpoint: \(endpoint) (loopback valid: \(valid))")
     } else {
-        print("- Local LLM endpoint: Disabled (using instant local rules)")
+        print("- Local LLM endpoint: Not configured (Apple FoundationModels / instant rules active)")
     }
 
 case "index":
@@ -77,6 +96,24 @@ case "query":
         exit(1)
     }
 
+case "semantic":
+    let query = args.dropFirst().joined(separator: " ")
+    do {
+        let store = try SQLiteStore(url: NearhandConfig.defaultDatabaseURL)
+        let hits = try store.hybridSearch(query: query, limit: 8)
+        if hits.isEmpty {
+            print("No hybrid semantic matches for '\(query)'.")
+        } else {
+            for (idx, item) in hits.enumerated() {
+                let preview = item.requiresTouchID ? PersonalVault.lockedPlaceholder : String(item.value.prefix(120))
+                print("\(idx + 1). [\(item.kind.rawValue)] \(item.title) — \(preview)")
+            }
+        }
+    } catch {
+        fputs("Error: \(error.localizedDescription)\n", stderr)
+        exit(1)
+    }
+
 case "ask":
     let query = args.dropFirst().joined(separator: " ")
     do {
@@ -86,6 +123,50 @@ case "ask":
         let results = ask.search(query: query, limit: 6)
         for (idx, res) in results.enumerated() {
             print("\(idx + 1). [\(res.badge)] \(res.title) — \(res.subtitle)")
+        }
+    } catch {
+        fputs("Error: \(error.localizedDescription)\n", stderr)
+        exit(1)
+    }
+
+case "agent":
+    let goal = args.dropFirst().joined(separator: " ")
+    guard !goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        fputs("Usage: nearhand-cli agent \"<goal>\"\n", stderr)
+        exit(1)
+    }
+    do {
+        let config = NearhandConfig.load()
+        let store = try SQLiteStore(url: NearhandConfig.defaultDatabaseURL)
+        let vault = PersonalVault(fileURL: NearhandConfig.defaultVaultURL)
+        let brain = UnifiedLocalBrain(endpoint: config.localBrainEndpoint, model: config.localBrainModel)
+        let tools = AgentToolRegistry(store: store, vault: vault, config: config)
+        let orchestrator = AgentOrchestrator(brain: brain, tools: tools)
+        print("Agent Brain: \(brain.name)")
+        runAsync {
+            let finalStatus = await orchestrator.run(goal: goal)
+            for step in orchestrator.steps {
+                print("Step \(step.stepNumber) [\(step.status.rawValue)] \(step.tool): \(step.observation)")
+            }
+            print("Status: \(finalStatus.label)")
+            if case .completed(let summary) = finalStatus {
+                print("Result: \(summary)")
+            }
+        }
+    } catch {
+        fputs("Error: \(error.localizedDescription)\n", stderr)
+        exit(1)
+    }
+
+case "mcp":
+    let allowActions = args.contains("--allow-actions")
+    do {
+        let config = NearhandConfig.load()
+        let store = try SQLiteStore(url: NearhandConfig.defaultDatabaseURL)
+        let vault = PersonalVault(fileURL: NearhandConfig.defaultVaultURL)
+        let server = NearhandMCPServer(store: store, vault: vault, config: config, allowActions: allowActions)
+        runAsync {
+            await server.runStdioLoop()
         }
     } catch {
         fputs("Error: \(error.localizedDescription)\n", stderr)
@@ -152,13 +233,16 @@ case "guard":
 
 default:
     print("""
-    nearhand-cli — local utilities for Nearhand (Phases 1–4)
+    nearhand-cli — local utilities for Nearhand (v0.3 · Full Local AI Agent)
 
     Commands:
-      doctor                              Check permissions, local DB, and config
+      doctor                              Check permissions, AI brain, local DB, and config
       index [folder]                      Pre-index a folder (default ~/Downloads)
       query --title ... --field ...       Test Smart Paste ranking from the terminal
+      semantic "<query>"                  Run hybrid keyword + semantic vector search
       ask "<query>"                       Search local memory or parse an action
+      agent "<goal>"                      Run the multi-step local AI agent loop
+      mcp [--allow-actions]               Start zero-leak JSON-RPC 2.0 MCP server over stdio
       dictate-clean "<raw speech>"        Test offline filler & punctuation cleanup
       brief <transcript.txt>              Generate an offline meeting brief
       control "<command>"                 Dry-run App Control router & Safety Gate

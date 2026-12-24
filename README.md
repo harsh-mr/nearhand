@@ -1,62 +1,84 @@
 # Nearhand
 
-**One 100% local Mac assistant that handles everything — starting with Paste Without Copying.**
+**A full-fledged, 100% local AI agent for macOS — zero cloud, zero bots, zero leaks.**
 
-Zero cloud uploads, zero accounts, zero bots. Built in native Swift for macOS 14+ on Apple Silicon.
-
----
-
-## Everything Included (Phases 1–4)
-
-### 1. Paste Without Copying (`⌃⇧V`) & File Attach
-- **Flight check-in page** → Pulls your exact 6-character PNR (`K9P4LM`) from tickets in `~/Downloads`, Apple Calendar, or Chrome Bridge.
-- **Someone asks for your address** → Suggests your Home Address from your encrypted Vault (**Touch ID** before paste).
-- **Reimbursement form** → Finds and attaches the matching Uber / hotel / SaaS invoice PDF.
-- **Someone asks for a document** → Finds your resume, contract, or ID scan and pastes/attaches it (or drag the file chip directly).
-
-### 2. Encrypted Personal Vault & Secret-Leak Guard
-- **Vault (`vault.enc`)** — AES-GCM encrypted with a key stored in macOS Keychain. Touch ID items never store plaintext values in the search index.
-- **Secret-Leak Guard** — Catches API keys, private keys, JWTs, Luhn-checked credit cards, PAN, SSN, and Vault secrets before pasting into chats or browsers, offering one-click **Paste Redacted**.
-
-### 3. Local Voice Dictation (`⌥D`) & Ask Your Mac (`⌥Space`)
-- **Offline Voice Dictation** — Uses on-device Apple Speech Recognition (`requiresOnDeviceRecognition = true`) with automatic filler removal (*"um"*, *"uh"*, *"you know"*) and spoken punctuation.
-- **Ask Your Mac (`⌥Space`)** — One floating bar to search everything locally (Vault, Downloads, Meetings, Calendar, Contacts, Clipboard) or trigger actions (*"remind me to send invoice tomorrow at 3pm"*, *"fill form"*, *"tile left"*).
-- **Local-Only Chrome Bridge** (`chrome-extension/`) — Optional unpacked Chrome extension talking strictly to `127.0.0.1:47821` with a local token to extract PNRs/receipts from Gmail/web tabs without any cloud server.
-
-### 4. Offline Call & Meeting Notes + Multi-Field Form Filler
-- **Offline Meetings** — Records locally on-device (no bots), generates structured briefs (Summary, Decisions, Open Questions, Action Items with owners/due dates, Scheduled Follow-Ups), indexes them for Smart Paste & Ask, and exports to **Apple Reminders** & write-only **Apple Calendar** via `EventKit`.
-- **Multi-Field Form Filler** — Inspects visible non-password form fields via Accessibility, previews matches from Vault & Downloads, asks Touch ID if needed, and fills fields — **never clicks Submit**.
-
-### 5. Approved App Control
-- **Fast local commands** — Window tiling (`tile left`, `tile right`, `maximize`, `center`), app launching, scrolling, and **closed `AXMenuBar` commands** (*"export as PDF"* without opening menus).
-- **Deterministic Safety Gate** — Strictly outside any LLM: hard-blocks password managers, secure fields, and destructive commands; requires explicit approval for sensitive actions; logs every action locally to `action-log.jsonl`.
+Built in native Swift for macOS 14+ (with built-in Apple Intelligence support on macOS 26+).
 
 ---
 
-## Build & Run on Your Mac
+## What Nearhand Does
 
-Requirements: macOS 14+ and Swift 6+ / Xcode.
+1. **Paste Without Copying (`⌃⇧V`) & File Attach**
+   - Flight check-in page → pulls your PNR (`K9P4LM`) from Downloads, Calendar, or Chrome Bridge.
+   - Address / ID / bank request → pulls from your encrypted Vault (**Touch ID** required before paste).
+   - Reimbursement or document request → finds and attaches the matching PDF/receipt.
+2. **On-Device AI Brain (Zero Cloud)**
+   - Automatically uses **Apple `FoundationModels`** on macOS 26+, an optional local **Ollama / MLX** server on `127.0.0.1` (non-loopback hosts are blocked), or instant offline rules with zero downloads.
+   - Powers Smart Paste reranking, smarter meeting briefs, and multi-step planning.
+3. **Local Semantic Search**
+   - Finds `"Uber Trip Receipt"` when you search `"cab bill"` and `"IndiGo Booking Reference"` when you search `"flight code"`, using local vectors stored in SQLite (Touch ID secret text is never indexed).
+4. **Multi-Step Local AI Agent (`Agent` tab & CLI)**
+   - Runs **Observe → Plan → Safety Gate → Act → Verify** across local tools (`search_memory`, `read_screen`, `inspect_form`, `list_closed_menus`, `create_reminder`, `run_app_action`, `scan_secrets`, `generate_meeting_brief`).
+   - Pauses for approval before sensitive actions, has a one-click **Stop** button, and logs everything to `action-log.jsonl`.
+5. **Zero-Leak Local MCP Server (`nearhand-cli mcp`)**
+   - Connects **Claude Code**, **Cursor**, or local agents over stdio using JSON-RPC 2.0.
+   - Automatically scrubs API keys, cards, PAN/SSN, JWTs, and Vault secrets before anything leaves Nearhand. Actions are dry-run by default.
+6. **Offline Meetings, Call Audio & Voice Dictation (`⌥D`)**
+   - Records your mic offline and optionally captures remote call audio (Zoom/Meet/Teams) with **CoreAudio Process Taps** (macOS 14.2+, no meeting bots or virtual drivers).
+   - Exports decisions/tasks/dates to **Apple Reminders** and write-only **Apple Calendar**.
+7. **Compositor-Safe Screen Vision OCR (Opt-In)**
+   - Optional `ScreenCaptureKit` + Vision OCR fallback when an app hides text from Accessibility — excludes password managers and Nearhand itself at the WindowServer level.
+8. **Multi-Field Form Filler & Approved App Control**
+   - Fills reviewed form fields without ever clicking **Submit**.
+   - Tiles windows, opens apps, and presses closed menu-bar commands behind a deterministic Safety Gate.
+9. **Encrypted Personal Vault & Secret-Leak Guard**
+   - AES-GCM encrypted `vault.enc` with Keychain key. Warns before secrets leak into chats or browsers with one-click **Paste Redacted**.
+10. **Ask Your Mac (`⌥Space`) & Optional Local Chrome Bridge**
+    - Instant launcher bar plus an unpacked Chrome extension (`chrome-extension/`) talking strictly to `127.0.0.1:47821`.
+
+---
+
+## Build & Install
+
+Requires macOS 14+ and Swift 6+ / Xcode.
 
 ```bash
 git clone https://github.com/harsh-mr/nearhand.git
 cd nearhand
-./scripts/build-app.sh
+./scripts/build-app.sh     # Builds dist/Nearhand.app (includes icon + nearhand-cli)
+./scripts/make-dmg.sh      # Packages dist/Nearhand.dmg drag-and-drop installer
 open dist/Nearhand.app
 ```
 
-Grant **Accessibility** when prompted. Every other permission (Microphone, Speech, Contacts, Calendar, Reminders, Local Chrome Bridge) is strictly opt-in.
+Grant **Accessibility** when prompted. Microphone, Speech, System Audio, Screen Recording, Contacts, Calendar, and Reminders are all opt-in.
+
+## Connect Claude Code / Cursor (MCP)
+
+```json
+{
+  "mcpServers": {
+    "nearhand": {
+      "command": "/Applications/Nearhand.app/Contents/MacOS/nearhand-cli",
+      "args": ["mcp"]
+    }
+  }
+}
+```
 
 ## CLI Commands
 
 ```bash
-swift run nearhand-cli doctor
-swift run nearhand-cli index ~/Downloads
-swift run nearhand-cli query --title "IndiGo Web Check-In" --field "PNR"
-swift run nearhand-cli ask "remind me to send invoice tomorrow at 3pm"
-swift run nearhand-cli dictate-clean "um hello comma new line thanks period"
-swift run nearhand-cli brief meeting-notes.txt
-swift run nearhand-cli control "tile left"
-swift run nearhand-cli guard "OPENAI_API_KEY=sk-proj-1234567890abcdefghijklmnop"
+nearhand-cli doctor
+nearhand-cli index ~/Downloads
+nearhand-cli semantic "cab bill"
+nearhand-cli query --title "IndiGo Web Check-In" --field "PNR"
+nearhand-cli ask "remind me to send invoice tomorrow at 3pm"
+nearhand-cli agent "Find my cab receipt"
+nearhand-cli mcp
+nearhand-cli dictate-clean "um hello comma new line thanks period"
+nearhand-cli brief meeting-notes.txt
+nearhand-cli control "tile left"
+nearhand-cli guard "OPENAI_API_KEY=sk-proj-1234567890abcdefghijklmnop"
 ```
 
 ## License

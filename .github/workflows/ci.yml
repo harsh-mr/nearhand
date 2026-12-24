@@ -24,19 +24,31 @@ jobs:
       - name: Test
         run: swift test
 
-      - name: Check build script & extension syntax
+      - name: Check build scripts & extension syntax
         run: |
-          bash -n scripts/build-app.sh
+          bash -n scripts/build-app.sh scripts/make-dmg.sh
           python3 -c "import json; json.load(open('chrome-extension/manifest.json')); print('manifest OK')"
 
-      - name: Build & verify Nearhand.app bundle
-        run: ./scripts/build-app.sh
-
-      - name: Smoke-test CLI (Phases 1–4)
+      - name: Build & verify Nearhand.app bundle and DMG
         run: |
-          ./.build/release/nearhand-cli doctor
-          ./.build/release/nearhand-cli guard "test sk-proj-1234567890abcdefghijklmnop"
-          ./.build/release/nearhand-cli dictate-clean "um hello world comma new line thanks period"
-          ./.build/release/nearhand-cli ask "remind me to send invoice tomorrow at 3pm"
-          ./.build/release/nearhand-cli control "tile left"
-          ./.build/release/nearhand-cli control "sudo rm -rf /"
+          ./scripts/build-app.sh
+          test -x dist/Nearhand.app/Contents/MacOS/nearhand-cli
+          test -f dist/Nearhand.app/Contents/Resources/Nearhand.icns
+          ./scripts/make-dmg.sh
+          test -f dist/Nearhand.dmg
+
+      - name: Smoke-test CLI & Zero-Leak MCP Server
+        run: |
+          ./dist/Nearhand.app/Contents/MacOS/nearhand-cli doctor
+          ./dist/Nearhand.app/Contents/MacOS/nearhand-cli guard "test sk-proj-1234567890abcdefghijklmnop"
+          ./dist/Nearhand.app/Contents/MacOS/nearhand-cli dictate-clean "um hello world comma new line thanks period"
+          ./dist/Nearhand.app/Contents/MacOS/nearhand-cli ask "remind me to send invoice tomorrow at 3pm"
+          ./dist/Nearhand.app/Contents/MacOS/nearhand-cli control "tile left"
+          ./dist/Nearhand.app/Contents/MacOS/nearhand-cli control "sudo rm -rf /"
+          ./dist/Nearhand.app/Contents/MacOS/nearhand-cli semantic "cab bill"
+          ./dist/Nearhand.app/Contents/MacOS/nearhand-cli agent "scan sk-proj-1234567890abcdefghijklmnop"
+          printf '%s\n%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+            | ./dist/Nearhand.app/Contents/MacOS/nearhand-cli mcp \
+            | python3 -c "import json,sys; lines=[json.loads(l) for l in sys.stdin if l.strip()]; assert len(lines)==2; assert lines[0]['result']['protocolVersion']=='2024-11-05'; assert len(lines[1]['result']['tools'])==6; print('MCP smoke test OK')"

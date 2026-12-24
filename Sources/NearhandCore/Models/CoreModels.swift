@@ -438,6 +438,8 @@ public struct NearhandConfig: Codable, Equatable, Sendable {
     public var enableClipboardHistory: Bool
     public var enablePrivacyGuard: Bool
     public var enableVoiceDictation: Bool
+    public var enableSystemAudioCapture: Bool
+    public var enableScreenVisionFallback: Bool
     public var enableAppControl: Bool
     public var enableLocalBridge: Bool
     public var localBridgePort: UInt16
@@ -491,6 +493,8 @@ public struct NearhandConfig: Codable, Equatable, Sendable {
             enableClipboardHistory: true,
             enablePrivacyGuard: true,
             enableVoiceDictation: true,
+            enableSystemAudioCapture: false,
+            enableScreenVisionFallback: false,
             enableAppControl: true,
             enableLocalBridge: false,
             localBridgePort: 47821,
@@ -513,6 +517,8 @@ public struct NearhandConfig: Codable, Equatable, Sendable {
         enableClipboardHistory: Bool,
         enablePrivacyGuard: Bool,
         enableVoiceDictation: Bool = true,
+        enableSystemAudioCapture: Bool = false,
+        enableScreenVisionFallback: Bool = false,
         enableAppControl: Bool = true,
         enableLocalBridge: Bool = false,
         localBridgePort: UInt16 = 47821,
@@ -532,6 +538,8 @@ public struct NearhandConfig: Codable, Equatable, Sendable {
         self.enableClipboardHistory = enableClipboardHistory
         self.enablePrivacyGuard = enablePrivacyGuard
         self.enableVoiceDictation = enableVoiceDictation
+        self.enableSystemAudioCapture = enableSystemAudioCapture
+        self.enableScreenVisionFallback = enableScreenVisionFallback
         self.enableAppControl = enableAppControl
         self.enableLocalBridge = enableLocalBridge
         self.localBridgePort = localBridgePort
@@ -557,6 +565,8 @@ public struct NearhandConfig: Codable, Equatable, Sendable {
         enableClipboardHistory = (try? c.decode(Bool.self, forKey: .enableClipboardHistory)) ?? defaults.enableClipboardHistory
         enablePrivacyGuard = (try? c.decode(Bool.self, forKey: .enablePrivacyGuard)) ?? defaults.enablePrivacyGuard
         enableVoiceDictation = (try? c.decode(Bool.self, forKey: .enableVoiceDictation)) ?? defaults.enableVoiceDictation
+        enableSystemAudioCapture = (try? c.decode(Bool.self, forKey: .enableSystemAudioCapture)) ?? defaults.enableSystemAudioCapture
+        enableScreenVisionFallback = (try? c.decode(Bool.self, forKey: .enableScreenVisionFallback)) ?? defaults.enableScreenVisionFallback
         enableAppControl = (try? c.decode(Bool.self, forKey: .enableAppControl)) ?? defaults.enableAppControl
         enableLocalBridge = (try? c.decode(Bool.self, forKey: .enableLocalBridge)) ?? defaults.enableLocalBridge
         localBridgePort = (try? c.decode(UInt16.self, forKey: .localBridgePort)) ?? defaults.localBridgePort

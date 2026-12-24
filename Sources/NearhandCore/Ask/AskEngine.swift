@@ -94,7 +94,7 @@ public final class AskEngine {
             )
         }
 
-        let memoryHits = (try? store.search(query: trimmed, limit: limit)) ?? []
+        let memoryHits = (try? store.hybridSearch(query: trimmed, limit: limit)) ?? []
         for item in memoryHits {
             let preview = item.requiresTouchID ? PersonalVault.lockedPlaceholder : item.value
             results.append(
@@ -112,21 +112,24 @@ public final class AskEngine {
         return Array(results.prefix(limit))
     }
 
+    public static func parseReminder(from raw: String) -> (title: String, whenPhrase: String?)? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        let prefixes = ["remind me to ", "remind me ", "add reminder ", "reminder "]
+        guard let prefix = prefixes.first(where: { lower.hasPrefix($0) }) else {
+            return nil
+        }
+        let body = String(trimmed.dropFirst(prefix.count))
+        let (title, when) = splitReminderTaskAndWhen(body)
+        guard !title.isEmpty else { return nil }
+        return (title, when)
+    }
+
     public func parseAction(_ raw: String) -> AskAction? {
         let lower = raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
 
-        if lower.hasPrefix("remind me to ") || lower.hasPrefix("remind me ") || lower.hasPrefix("reminder ") {
-            let body: String
-            if lower.hasPrefix("remind me to ") {
-                body = String(raw.dropFirst("remind me to ".count))
-            } else if lower.hasPrefix("remind me ") {
-                body = String(raw.dropFirst("remind me ".count))
-            } else {
-                body = String(raw.dropFirst("reminder ".count))
-            }
-            let (title, when) = splitReminderTaskAndWhen(body)
-            guard !title.isEmpty else { return nil }
-            return .createReminder(title: title, whenPhrase: when)
+        if let parsed = Self.parseReminder(from: raw) {
+            return .createReminder(title: parsed.title, whenPhrase: parsed.whenPhrase)
         }
 
         if ["fill form", "fill this form", "autofill form", "fill page"].contains(where: { lower.contains($0) }) {
@@ -157,7 +160,7 @@ public final class AskEngine {
         return nil
     }
 
-    private func splitReminderTaskAndWhen(_ text: String) -> (String, String?) {
+    private static func splitReminderTaskAndWhen(_ text: String) -> (String, String?) {
         let markers = [" tomorrow", " today", " tonight", " next ", " on ", " at ", " by "]
         let lower = text.lowercased()
         for marker in markers {

@@ -10,6 +10,9 @@ struct MainWindowView: View {
             PlaygroundTab(state: state)
                 .tabItem { Label("Try It", systemImage: "sparkles") }
 
+            AgentTab(state: state)
+                .tabItem { Label("Agent", systemImage: "cpu") }
+
             VaultTab(state: state)
                 .tabItem { Label("Vault", systemImage: "lock.shield") }
 
@@ -144,7 +147,162 @@ private struct PlaygroundTab: View {
     }
 }
 
-// MARK: - Tab 2: Personal Vault
+// MARK: - Tab 2: Multi-Step Local AI Agent
+
+private struct AgentTab: View {
+    @ObservedObject var state: NearhandAppState
+    @State private var goalDraft: String = ""
+
+    private let examples = [
+        "Find my cab receipt",
+        "Read screen",
+        "Inspect form",
+        "Tile left",
+        "Remind me to send invoice tomorrow",
+    ]
+
+    private var isRunning: Bool {
+        if case .running = state.agentStatus { return true }
+        return false
+    }
+
+    private var pendingStep: AgentStepRecord? {
+        if case .awaitingApproval(let step) = state.agentStatus { return step }
+        return nil
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Local AI Agent (Observe → Plan → Safety Gate → Act)")
+                            .font(.title3.weight(.semibold))
+                        Text(state.activeBrainSummary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text(state.agentStatus.label)
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                }
+
+                HStack(spacing: 8) {
+                    TextField("Ask Nearhand to do a multi-step local task…", text: $goalDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit {
+                            state.runAgentGoal(goalDraft)
+                        }
+                    Button("Run Agent") {
+                        state.runAgentGoal(goalDraft)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(goalDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isRunning)
+
+                    Button("Stop") {
+                        state.stopAgent()
+                    }
+                    .disabled(!isRunning && pendingStep == nil)
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(examples, id: \.self) { sample in
+                            Button(sample) {
+                                goalDraft = sample
+                                state.runAgentGoal(sample)
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                }
+
+                if let pending = pendingStep {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                            Text("Approval required before running '\(pending.tool)'")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        if let reason = pending.reason {
+                            Text(reason).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Text(pending.observation).font(.caption.monospaced())
+                        HStack {
+                            Button("Approve Step") { state.approveAgentStep() }
+                                .buttonStyle(.borderedProminent)
+                            Button("Deny") { state.denyAgentStep() }
+                        }
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.14)))
+                }
+
+                if case .completed(let summary) = state.agentStatus {
+                    GroupBox("Result") {
+                        Text(summary)
+                            .font(.body)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(4)
+                    }
+                }
+
+                GroupBox("Live Step Trace (\(state.agentSteps.count))") {
+                    if state.agentSteps.isEmpty {
+                        Text("No steps yet. Enter a goal above or tap an example.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(6)
+                    } else {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(state.agentSteps) { step in
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack {
+                                        Text("#\(step.stepNumber) · \(step.tool)")
+                                            .font(.caption.weight(.semibold))
+                                        Text(step.status.rawValue)
+                                            .font(.caption2.monospaced())
+                                            .foregroundStyle(colorForStatus(step.status))
+                                        Spacer()
+                                    }
+                                    if !step.thought.isEmpty {
+                                        Text(step.thought).font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                    if !step.observation.isEmpty {
+                                        Text(step.observation)
+                                            .font(.caption.monospaced())
+                                            .textSelection(.enabled)
+                                    }
+                                }
+                                if step.id != state.agentSteps.last?.id {
+                                    Divider()
+                                }
+                            }
+                        }
+                        .padding(6)
+                    }
+                }
+            }
+        }
+    }
+
+    private func colorForStatus(_ status: AgentStepStatus) -> Color {
+        switch status {
+        case .executed, .completed: return .green
+        case .awaitingApproval: return .orange
+        case .denied, .skipped: return .red
+        case .planned: return .secondary
+        }
+    }
+}
+
+// MARK: - Tab 3: Personal Vault
 
 private struct VaultTab: View {
     @ObservedObject var state: NearhandAppState
@@ -257,6 +415,16 @@ private struct MeetingsTab: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(state.isRecordingMeeting ? .red : .accentColor)
+                }
+
+                Toggle("Capture remote call audio via CoreAudio Tap (Zoom/Meet/Teams — bot-free, macOS 14.2+)", isOn: Binding(
+                    get: { state.config.enableSystemAudioCapture },
+                    set: { state.config.enableSystemAudioCapture = $0; state.saveConfig() }
+                ))
+                .font(.caption)
+
+                if let warn = state.systemAudioWarning {
+                    Text(warn).font(.caption).foregroundStyle(.orange)
                 }
 
                 if let msg = state.meetingStatusMessage {
@@ -492,6 +660,10 @@ private struct VoiceAndAskTab: View {
 // MARK: - Tab 6: Sources, Local Bridge & Privacy
 
 private struct SourcesTab: View {
+    private static let mcpSnippet = """
+    {"mcpServers":{"nearhand":{"command":"/Applications/Nearhand.app/Contents/MacOS/nearhand-cli","args":["mcp"]}}}
+    """
+
     @ObservedObject var state: NearhandAppState
     @State private var llmEndpointDraft: String = ""
 
@@ -576,6 +748,36 @@ private struct SourcesTab: View {
                             get: { state.config.enableAppControl },
                             set: { state.config.enableAppControl = $0; state.saveConfig() }
                         ))
+                        Toggle("Screen Vision OCR fallback (compositor-safe, skips password managers)", isOn: Binding(
+                            get: { state.config.enableScreenVisionFallback },
+                            set: {
+                                state.config.enableScreenVisionFallback = $0
+                                if $0 && !ScreenVisionFallback.hasScreenRecordingPermission {
+                                    ScreenVisionFallback.requestScreenRecordingPermission()
+                                }
+                                state.saveConfig()
+                            }
+                        ))
+                    }
+                    .padding(6)
+                }
+
+                GroupBox("Zero-Leak Local MCP Server (Claude Code / Cursor)") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Connect external coding agents safely over stdio. All responses scrub secrets and Touch ID Vault items stay locked.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        HStack {
+                            Text(Self.mcpSnippet)
+                                .font(.caption2.monospaced())
+                                .lineLimit(2)
+                                .textSelection(.enabled)
+                            Spacer()
+                            Button("Copy MCP JSON") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(Self.mcpSnippet, forType: .string)
+                            }
+                        }
                     }
                     .padding(6)
                 }
@@ -603,9 +805,12 @@ private struct SourcesTab: View {
                     .padding(6)
                 }
 
-                GroupBox("Optional Local Model (Loopback Only)") {
+                GroupBox("On-Device AI Brain (Zero Cloud)") {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Instant local rules run by default. Optionally connect local MLX/Ollama on 127.0.0.1.")
+                        Text(state.activeBrainSummary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text("Uses Apple FoundationModels on macOS 26+ automatically, or an optional local Ollama/MLX endpoint on 127.0.0.1.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         HStack {

@@ -1,4 +1,5 @@
 import Foundation
+import Speech
 
 // MARK: - Meeting Models
 
@@ -224,6 +225,148 @@ public enum MeetingBriefEngine {
         )
     }
 
+    /// Enhances meeting briefs with the active local AI brain (Apple FoundationModels or loopback LLM),
+    /// falling back cleanly to the deterministic extractor when unavailable or empty.
+    public static func generateWithBrain(
+        from transcript: String,
+        brain: LocalBrainProvider,
+        meetingDate: Date = Date(),
+        calendar: Calendar = .current
+    ) async -> MeetingBrief {
+        let deterministic = generate(from: transcript, meetingDate: meetingDate, calendar: calendar)
+        let trimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard brain.isLLMBacked, !trimmed.isEmpty else {
+            return deterministic
+        }
+
+        let prompt = """
+        Extract a crisp factual meeting brief using EXACTLY these section headers (omit empty items):
+        SUMMARY: <1-2 concise sentences>
+        DECISIONS:
+        - <decision>
+        QUESTIONS:
+        - <open question>
+        ACTIONS:
+        - <owner or You> | <task> | <due phrase or empty>
+        EVENTS:
+        - <event title> | <when phrase>
+
+        Transcript:
+        \(String(trimmed.prefix(6000)))
+        """
+        guard let raw = try? await brain.complete(
+            system: "Extract factual meeting briefs strictly from the transcript. Never invent details.",
+            prompt: prompt,
+            maxTokens: 600
+        ) else {
+            return deterministic
+        }
+        let parsed = parseBrainBrief(raw, meetingDate: meetingDate, calendar: calendar, fallback: deterministic)
+        return parsed.isEmpty ? deterministic : parsed
+    }
+
+    public static func parseBrainBrief(
+        _ raw: String,
+        meetingDate: Date = Date(),
+        calendar: Calendar = .current,
+        fallback: MeetingBrief = MeetingBrief()
+    ) -> MeetingBrief {
+        enum Section { case none, summary, decisions, questions, actions, events }
+        var section: Section = .none
+        var summaryParts: [String] = []
+        var decisions: [String] = []
+        var questions: [String] = []
+        var actions: [MeetingActionItem] = []
+        var events: [MeetingScheduledEvent] = []
+
+        for rawLine in raw.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty { continue }
+            let upper = line.uppercased()
+            if upper.hasPrefix("SUMMARY:") {
+                section = .summary
+                let rest = String(line.dropFirst("SUMMARY:".count)).trimmingCharacters(in: .whitespaces)
+                if !rest.isEmpty { summaryParts.append(rest) }
+                continue
+            } else if upper.hasPrefix("DECISIONS:") {
+                section = .decisions
+                continue
+            } else if upper.hasPrefix("QUESTIONS:") || upper.hasPrefix("OPEN QUESTIONS:") {
+                section = .questions
+                continue
+            } else if upper.hasPrefix("ACTIONS:") || upper.hasPrefix("ACTION ITEMS:") {
+                section = .actions
+                continue
+            } else if upper.hasPrefix("EVENTS:") || upper.hasPrefix("SCHEDULED EVENTS:") {
+                section = .events
+                continue
+            }
+
+            let bullet = line
+                .replacingOccurrences(of: #"^[-*•]\s*"#, with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespaces)
+            guard !bullet.isEmpty else { continue }
+
+            switch section {
+            case .summary:
+                summaryParts.append(bullet)
+            case .decisions where decisions.count < 8:
+                appendUnique(bullet, to: &decisions)
+            case .questions where questions.count < 8:
+                appendUnique(bullet, to: &questions)
+            case .actions where actions.count < 12:
+                let parts = bullet.split(separator: "|", omittingEmptySubsequences: false)
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                let owner = parts.count >= 2 && !parts[0].isEmpty ? parts[0] : nil
+                let text = parts.count >= 2 ? parts[1] : bullet
+                let due = parts.count >= 3 && !parts[2].isEmpty
+                    ? parts[2]
+                    : MeetingExporter.resolveDate(text, referenceDate: meetingDate, now: meetingDate, calendar: calendar)?.matchedPhrase
+                if !text.isEmpty {
+                    let item = MeetingActionItem(
+                        id: DocumentExtractor.stableID(prefix: "act", path: text),
+                        text: text,
+                        owner: owner,
+                        duePhrase: due
+                    )
+                    if !actions.contains(where: { $0.id == item.id }) { actions.append(item) }
+                }
+            case .events where events.count < 6:
+                let parts = bullet.split(separator: "|", omittingEmptySubsequences: false)
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                let title = parts.first ?? bullet
+                let whenHint = parts.count >= 2 ? parts[1] : bullet
+                if let resolved = MeetingExporter.resolveDate(whenHint, referenceDate: meetingDate, now: meetingDate, calendar: calendar) {
+                    let start = resolved.hasTime ? resolved.date : calendar.startOfDay(for: resolved.date)
+                    let duration = resolved.duration > 0 ? resolved.duration : 30 * 60
+                    let end = resolved.hasTime
+                        ? start.addingTimeInterval(duration)
+                        : (calendar.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86_400))
+                    let event = MeetingScheduledEvent(
+                        id: DocumentExtractor.stableID(prefix: "evt", path: title),
+                        title: cleanEventTitle(title),
+                        whenPhrase: resolved.matchedPhrase,
+                        resolvedStart: start,
+                        resolvedEnd: end,
+                        isAllDay: !resolved.hasTime
+                    )
+                    if !events.contains(where: { $0.id == event.id }) { events.append(event) }
+                }
+            default:
+                break
+            }
+        }
+
+        let summary = summaryParts.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        return MeetingBrief(
+            summary: summary.isEmpty ? fallback.summary : String(summary.prefix(500)),
+            decisions: decisions.isEmpty ? fallback.decisions : decisions,
+            openQuestions: questions.isEmpty ? fallback.openQuestions : questions,
+            actionItems: actions.isEmpty ? fallback.actionItems : actions,
+            scheduledEvents: events.isEmpty ? fallback.scheduledEvents : events
+        )
+    }
+
     private static func splitSpeakerPrefix(_ line: String) -> (String?, String) {
         guard let colon = line.firstIndex(of: ":") else { return (nil, line) }
         let prefix = String(line[..<colon]).trimmingCharacters(in: .whitespaces)
@@ -384,52 +527,154 @@ public final class MeetingSessionStore: @unchecked Sendable {
 
 public final class MeetingRecorder: @unchecked Sendable {
     private let dictation = LocalVoiceDictation()
+    private let systemAudioTap = SystemAudioTap()
+    private let remoteRecognizer: SFSpeechRecognizer?
+    private var remoteRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var remoteTask: SFSpeechRecognitionTask?
+    private let lock = NSLock()
     private var startedAt: Date?
     private var segments: [MeetingSegment] = []
     private var lastCapturedText: String = ""
+    private var lastRemoteText: String = ""
 
     public private(set) var isRecording: Bool = false
+    public private(set) var isCapturingSystemAudio: Bool = false
+    public private(set) var systemAudioWarning: String?
     public var onTranscriptUpdated: ((String) -> Void)?
+    public var onWarning: ((String) -> Void)?
 
-    public init() {}
+    public init(locale: Locale = .current) {
+        self.remoteRecognizer = SFSpeechRecognizer(locale: locale) ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+    }
 
-    public func start() throws {
-        segments = []
-        lastCapturedText = ""
+    public func start(captureSystemAudio: Bool = false) throws {
+        lock.withLock {
+            segments = []
+            lastCapturedText = ""
+            lastRemoteText = ""
+            systemAudioWarning = nil
+            isCapturingSystemAudio = false
+        }
         startedAt = Date()
+
         dictation.onPartialTranscript = { [weak self] text in
-            self?.lastCapturedText = text
-            self?.onTranscriptUpdated?(text)
+            guard let self else { return }
+            self.lock.withLock { self.lastCapturedText = text }
+            self.emitCombinedTranscript()
         }
         dictation.onFinalTranscript = { [weak self] text in
-            self?.lastCapturedText = text
+            guard let self else { return }
+            self.lock.withLock { self.lastCapturedText = text }
         }
         try dictation.start()
         isRecording = true
+
+        if captureSystemAudio {
+            startSystemAudioStream()
+        }
+    }
+
+    private func startSystemAudioStream() {
+        guard let remoteRecognizer,
+              remoteRecognizer.isAvailable,
+              remoteRecognizer.supportsOnDeviceRecognition,
+              SFSpeechRecognizer.authorizationStatus() == .authorized
+        else {
+            let msg = "System audio speech recognition unavailable on this Mac; continuing with microphone only."
+            lock.withLock { systemAudioWarning = msg }
+            onWarning?(msg)
+            return
+        }
+
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.requiresOnDeviceRecognition = true
+        request.shouldReportPartialResults = true
+        self.remoteRequest = request
+
+        systemAudioTap.onPermissionHint = { [weak self] hint in
+            guard let self else { return }
+            self.lock.withLock { self.systemAudioWarning = hint }
+            self.onWarning?(hint)
+        }
+        systemAudioTap.onBuffer = { [weak request] buffer in
+            request?.append(buffer)
+        }
+
+        do {
+            try systemAudioTap.start()
+            lock.withLock { isCapturingSystemAudio = true }
+            remoteTask = remoteRecognizer.recognitionTask(with: request) { [weak self] result, error in
+                guard let self else { return }
+                if let result {
+                    let text = DictationFormatter.clean(result.bestTranscription.formattedString)
+                    self.lock.withLock { self.lastRemoteText = text }
+                    self.emitCombinedTranscript()
+                } else if let error, self.isRecording {
+                    let msg = "Remote audio note: \(error.localizedDescription)"
+                    self.lock.withLock { self.systemAudioWarning = msg }
+                    self.onWarning?(msg)
+                }
+            }
+        } catch {
+            let msg = "\(error.localizedDescription) Continuing with microphone only."
+            lock.withLock {
+                systemAudioWarning = msg
+                isCapturingSystemAudio = false
+            }
+            onWarning?(msg)
+            stopSystemAudioStream()
+        }
+    }
+
+    private func stopSystemAudioStream() {
+        systemAudioTap.stop()
+        remoteRequest?.endAudio()
+        remoteTask?.cancel()
+        remoteRequest = nil
+        remoteTask = nil
+        lock.withLock { isCapturingSystemAudio = false }
+    }
+
+    private func emitCombinedTranscript() {
+        let (local, remote) = lock.withLock { (lastCapturedText, lastRemoteText) }
+        var combined: [String] = []
+        if !local.isEmpty { combined.append("You: \(local)") }
+        if !remote.isEmpty { combined.append("Remote: \(remote)") }
+        onTranscriptUpdated?(combined.joined(separator: "\n"))
     }
 
     public func stopAndCreateSession(title: String? = nil) -> MeetingSession {
         let finalText = dictation.stop(emitFinal: false)
+        stopSystemAudioStream()
         isRecording = false
         let duration = startedAt.map { max(1, Date().timeIntervalSince($0)) } ?? 0
-        let chosenText = finalText.isEmpty ? lastCapturedText : finalText
+        let (capturedLocal, capturedRemote) = lock.withLock { (lastCapturedText, lastRemoteText) }
+        let chosenLocal = finalText.isEmpty ? capturedLocal : finalText
 
-        let lines = chosenText
+        var rebuiltSegments: [MeetingSegment] = []
+        let localLines = chosenLocal
             .split(whereSeparator: \.isNewline)
             .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-
-        if !lines.isEmpty {
-            segments = lines.enumerated().map { idx, line in
-                MeetingSegment(speaker: "You", text: line, timestampSeconds: Double(idx) * 5)
-            }
+        for (idx, line) in localLines.enumerated() {
+            rebuiltSegments.append(MeetingSegment(speaker: "You", text: line, timestampSeconds: Double(idx) * 5))
         }
 
+        let remoteLines = capturedRemote
+            .split(whereSeparator: \.isNewline)
+            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        for (idx, line) in remoteLines.enumerated() {
+            rebuiltSegments.append(MeetingSegment(speaker: "Remote", text: line, timestampSeconds: Double(idx) * 5 + 0.5))
+        }
+        segments = rebuiltSegments.sorted { $0.timestampSeconds < $1.timestampSeconds }
+
+        let combinedTranscript = segments.map { "\($0.speaker): \($0.text)" }.joined(separator: "\n")
         let formatter = DateFormatter()
         formatter.dateStyle = .medium
         formatter.timeStyle = .short
         let sessionTitle = (title?.isEmpty == false) ? title! : "Meeting · \(formatter.string(from: startedAt ?? Date()))"
-        let brief = MeetingBriefEngine.generate(from: chosenText, meetingDate: startedAt ?? Date())
+        let brief = MeetingBriefEngine.generate(from: combinedTranscript.isEmpty ? chosenLocal : combinedTranscript, meetingDate: startedAt ?? Date())
 
         return MeetingSession(
             title: sessionTitle,

@@ -28,6 +28,7 @@ final class NearhandAppState: ObservableObject {
     @Published var liveMeetingTranscript: String = ""
     @Published var meetings: [MeetingSession] = []
     @Published var meetingStatusMessage: String?
+    @Published var systemAudioWarning: String?
     @Published var activeFormPlan: FormFillPlan?
     @Published var formStatusMessage: String?
 
@@ -35,6 +36,12 @@ final class NearhandAppState: ObservableObject {
     @Published var pendingControlPlan: ControlPlan?
     @Published var controlStatusMessage: String?
     @Published var auditEntries: [ControlAuditEntry] = []
+
+    // Phase 5: Full Local AI Agent
+    @Published var agentGoal: String = ""
+    @Published var agentSteps: [AgentStepRecord] = []
+    @Published var agentStatus: AgentRunStatus = .idle
+    @Published var activeBrainSummary: String = ""
 
     let store: SQLiteStore
     let vault: PersonalVault
@@ -45,6 +52,7 @@ final class NearhandAppState: ObservableObject {
     let contactsSource = ContactsSource()
     let calendarSource = CalendarSource()
     let contextReader = ScreenContextReader()
+    let visionFallback = ScreenVisionFallback()
     let inserter = UniversalInserter()
     let biometricGate = BiometricGate()
     let voiceDictation = LocalVoiceDictation()
@@ -52,6 +60,9 @@ final class NearhandAppState: ObservableObject {
     let meetingStore = MeetingSessionStore()
     let liveFormFiller = LiveFormFiller()
     let controlEngine = AppControlEngine()
+    var brain: UnifiedLocalBrain
+    var agentTools: AgentToolRegistry
+    var agentOrchestrator: AgentOrchestrator
     var localBridge: LocalBridgeServer?
 
     var onTriggerSmartPaste: (() -> Void)?
@@ -64,12 +75,26 @@ final class NearhandAppState: ObservableObject {
         self.config = loadedConfig
         let db = (try? SQLiteStore(url: NearhandConfig.defaultDatabaseURL)) ?? (try! SQLiteStore(inMemory: true))
         self.store = db
-        self.vault = PersonalVault(fileURL: NearhandConfig.defaultVaultURL)
-        self.ranker = SuggestionRanker(store: db, vault: vault)
-        self.askEngine = AskEngine(store: db, vault: vault)
+        let loadedVault = PersonalVault(fileURL: NearhandConfig.defaultVaultURL)
+        self.vault = loadedVault
+        self.ranker = SuggestionRanker(store: db, vault: loadedVault)
+        self.askEngine = AskEngine(store: db, vault: loadedVault)
         let folders = loadedConfig.watchedFolders.map { URL(fileURLWithPath: $0, isDirectory: true) }
         self.folderWatcher = FolderWatcher(store: db, folders: folders)
         self.clipboardWatcher = ClipboardWatcher(store: db)
+        let initialBrain = UnifiedLocalBrain(endpoint: loadedConfig.localBrainEndpoint, model: loadedConfig.localBrainModel)
+        self.brain = initialBrain
+        let initialTools = AgentToolRegistry(
+            store: db,
+            vault: loadedVault,
+            controlEngine: controlEngine,
+            visionFallback: visionFallback,
+            meetingStore: meetingStore,
+            config: loadedConfig
+        )
+        self.agentTools = initialTools
+        self.agentOrchestrator = AgentOrchestrator(brain: initialBrain, tools: initialTools)
+        self.activeBrainSummary = initialBrain.statusDescription()
 
         inserter.onInternalClipboardWrite = { [weak self] in
             self?.clipboardWatcher.markInternalChange()
@@ -108,6 +133,20 @@ final class NearhandAppState: ObservableObject {
 
         meetingRecorder.onTranscriptUpdated = { [weak self] text in
             Task { @MainActor in self?.liveMeetingTranscript = text }
+        }
+        meetingRecorder.onWarning = { [weak self] msg in
+            Task { @MainActor in
+                self?.systemAudioWarning = msg
+                self?.meetingStatusMessage = msg
+            }
+        }
+
+        agentOrchestrator.onUpdate = { [weak self] status, steps in
+            Task { @MainActor in
+                self?.agentStatus = status
+                self?.agentSteps = steps
+                self?.auditEntries = self?.controlEngine.auditLog.recent(limit: 30) ?? []
+            }
         }
 
         reloadVault()
@@ -164,6 +203,27 @@ final class NearhandAppState: ObservableObject {
         clipboardWatcher.isEnabled = config.enableClipboardHistory
         clipboardWatcher.extraBlockedApps = config.blockedApps
         folderWatcher.folders = config.watchedFolders.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        let updatedBrain = UnifiedLocalBrain(endpoint: config.localBrainEndpoint, model: config.localBrainModel)
+        brain = updatedBrain
+        let updatedTools = AgentToolRegistry(
+            store: store,
+            vault: vault,
+            controlEngine: controlEngine,
+            visionFallback: visionFallback,
+            meetingStore: meetingStore,
+            config: config
+        )
+        agentTools = updatedTools
+        let updatedAgent = AgentOrchestrator(brain: updatedBrain, tools: updatedTools)
+        updatedAgent.onUpdate = { [weak self] status, steps in
+            Task { @MainActor in
+                self?.agentStatus = status
+                self?.agentSteps = steps
+                self?.auditEntries = self?.controlEngine.auditLog.recent(limit: 30) ?? []
+            }
+        }
+        agentOrchestrator = updatedAgent
+        activeBrainSummary = updatedBrain.statusDescription()
         configureLocalBridge()
         onHotkeysChanged?()
     }
@@ -352,9 +412,12 @@ final class NearhandAppState: ObservableObject {
             }
             do {
                 liveMeetingTranscript = ""
-                try meetingRecorder.start()
+                systemAudioWarning = nil
+                try meetingRecorder.start(captureSystemAudio: config.enableSystemAudioCapture)
                 isRecordingMeeting = true
-                meetingStatusMessage = "Recording offline on this Mac…"
+                meetingStatusMessage = config.enableSystemAudioCapture
+                    ? "Recording mic + remote call audio offline…"
+                    : "Recording microphone offline on this Mac…"
             } catch {
                 meetingStatusMessage = error.localizedDescription
             }
@@ -363,16 +426,19 @@ final class NearhandAppState: ObservableObject {
 
     func generateBriefFromPastedTranscript(title: String, transcript: String) {
         let cleanedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let brief = MeetingBriefEngine.generate(from: transcript)
-        let session = MeetingSession(
-            title: cleanedTitle.isEmpty ? "Offline Meeting Notes" : cleanedTitle,
-            segments: [MeetingSegment(speaker: "Notes", text: transcript)],
-            brief: brief
-        )
-        try? meetingStore.save(session, indexInto: store)
-        meetings = meetingStore.loadAll()
-        indexedCount = store.count()
-        meetingStatusMessage = "Generated brief: \(brief.decisions.count) decisions, \(brief.actionItems.count) tasks, \(brief.scheduledEvents.count) events."
+        meetingStatusMessage = "Generating brief locally (\(brain.name))…"
+        Task { @MainActor in
+            let brief = await MeetingBriefEngine.generateWithBrain(from: transcript, brain: brain)
+            let session = MeetingSession(
+                title: cleanedTitle.isEmpty ? "Offline Meeting Notes" : cleanedTitle,
+                segments: [MeetingSegment(speaker: "Notes", text: transcript)],
+                brief: brief
+            )
+            try? meetingStore.save(session, indexInto: store)
+            meetings = meetingStore.loadAll()
+            indexedCount = store.count()
+            meetingStatusMessage = "Generated brief (\(brain.name)): \(brief.decisions.count) decisions, \(brief.actionItems.count) tasks, \(brief.scheduledEvents.count) events."
+        }
     }
 
     func exportMeetingReminders(session: MeetingSession) {
@@ -481,6 +547,47 @@ final class NearhandAppState: ObservableObject {
     func cancelPendingControlPlan() {
         pendingControlPlan = nil
         controlStatusMessage = "Action cancelled."
+    }
+
+    // MARK: - Phase 5: Multi-Step Local AI Agent
+
+    func runAgentGoal(_ goal: String) {
+        let trimmed = goal.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        agentGoal = trimmed
+        agentStatus = .running
+        agentSteps = []
+        Task { @MainActor in
+            let finalStatus = await agentOrchestrator.run(goal: trimmed)
+            agentStatus = finalStatus
+            agentSteps = agentOrchestrator.steps
+            auditEntries = controlEngine.auditLog.recent(limit: 30)
+        }
+    }
+
+    func approveAgentStep() {
+        Task { @MainActor in
+            let status = await agentOrchestrator.approvePendingStep()
+            agentStatus = status
+            agentSteps = agentOrchestrator.steps
+            auditEntries = controlEngine.auditLog.recent(limit: 30)
+        }
+    }
+
+    func denyAgentStep() {
+        Task { @MainActor in
+            let status = await agentOrchestrator.denyPendingStep()
+            agentStatus = status
+            agentSteps = agentOrchestrator.steps
+            auditEntries = controlEngine.auditLog.recent(limit: 30)
+        }
+    }
+
+    func stopAgent() {
+        agentOrchestrator.cancel()
+        agentStatus = .cancelled
+        agentSteps = agentOrchestrator.steps
+        auditEntries = controlEngine.auditLog.recent(limit: 30)
     }
 
     private func checkCopiedTextForLeaks(text: String, bundleID: String) {
@@ -734,13 +841,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if context.isBlockedApp || context.isSecureField {
             return
         }
-        let (intent, suggestions) = state.ranker.suggest(for: context, limit: 3)
-        overlayController.showSuggestions(
-            intentBadge: intent.displayBadge,
-            suggestions: suggestions,
-            near: context.caretRect
-        ) { [weak self] chosen in
-            self?.handleSuggestionAccepted(chosen, context: context, dryRun: dryRun)
+        Task { @MainActor in
+            var enriched = context
+            if !dryRun,
+               state.config.enableScreenVisionFallback,
+               enriched.surroundingTexts.count < 2,
+               enriched.focusedLabel.isEmpty
+            {
+                let ocrLines = await state.visionFallback.captureTextFallback(extraBlocked: state.config.blockedApps)
+                enriched.surroundingTexts.append(contentsOf: ocrLines.prefix(8))
+            }
+            let (intent, suggestions) = await state.ranker.suggestAsync(for: enriched, brain: state.brain, limit: 3)
+            overlayController.showSuggestions(
+                intentBadge: intent.displayBadge,
+                suggestions: suggestions,
+                near: enriched.caretRect
+            ) { [weak self] chosen in
+                self?.handleSuggestionAccepted(chosen, context: enriched, dryRun: dryRun)
+            }
         }
     }
 

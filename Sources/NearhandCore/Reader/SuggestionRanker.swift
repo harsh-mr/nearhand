@@ -23,6 +23,30 @@ public final class SuggestionRanker {
         return (intent, Array(ranked.prefix(max(1, limit))))
     }
 
+    /// Runs instant hybrid search first, then lets an active local AI brain rerank ambiguous results.
+    public func suggestAsync(
+        for context: ScreenContextSnapshot,
+        brain: LocalBrainProvider,
+        limit: Int = 3
+    ) async -> (intent: PasteIntent, suggestions: [Suggestion]) {
+        let baseline = suggest(for: context, limit: max(limit, 5))
+        guard baseline.suggestions.count > 1, brain.isLLMBacked else {
+            return (baseline.intent, Array(baseline.suggestions.prefix(max(1, limit))))
+        }
+        let scoreGap = baseline.suggestions[0].score - baseline.suggestions[1].score
+        let shouldRerank: Bool = {
+            if case .genericQuery = baseline.intent { return true }
+            return scoreGap < 15
+        }()
+        guard shouldRerank else {
+            return (baseline.intent, Array(baseline.suggestions.prefix(max(1, limit))))
+        }
+        let orderedIDs = await brain.rerank(context: context, candidates: baseline.suggestions.map(\.item))
+        let byID = Dictionary(uniqueKeysWithValues: baseline.suggestions.map { ($0.item.id, $0) })
+        let reordered = orderedIDs.compactMap { byID[$0] }
+        return (baseline.intent, Array(reordered.prefix(max(1, limit))))
+    }
+
     private func fetchCandidates(for intent: PasteIntent) -> [MemoryItem] {
         var collected: [MemoryItem] = []
         var seen = Set<String>()
@@ -37,45 +61,45 @@ public final class SuggestionRanker {
         case .flightPNR(let airline):
             appendUnique((try? store.list(kinds: [.travelPNR], limit: 15)) ?? [])
             if let airline {
-                appendUnique((try? store.search(query: airline, kinds: [.document, .clipboard, .snippet], limit: 8)) ?? [])
+                appendUnique((try? store.hybridSearch(query: airline, kinds: [.document, .clipboard, .snippet], limit: 8)) ?? [])
             }
-            appendUnique((try? store.search(query: "pnr flight booking", limit: 8)) ?? [])
+            appendUnique((try? store.hybridSearch(query: "pnr flight booking", limit: 8)) ?? [])
 
         case .address:
-            appendUnique((try? store.search(query: "address home shipping billing mailing", kinds: [.personalFact, .contact, .snippet], limit: 12)) ?? [])
+            appendUnique((try? store.hybridSearch(query: "address home shipping billing mailing", kinds: [.personalFact, .contact, .snippet], limit: 12)) ?? [])
             appendUnique((try? store.list(kinds: [.personalFact], limit: 12)) ?? [])
 
         case .email:
-            appendUnique((try? store.search(query: "email mail", kinds: [.contact, .personalFact, .snippet], limit: 12)) ?? [])
+            appendUnique((try? store.hybridSearch(query: "email mail", kinds: [.contact, .personalFact, .snippet], limit: 12)) ?? [])
 
         case .phone:
-            appendUnique((try? store.search(query: "phone mobile number", kinds: [.contact, .personalFact, .snippet], limit: 12)) ?? [])
+            appendUnique((try? store.hybridSearch(query: "phone mobile number", kinds: [.contact, .personalFact, .snippet], limit: 12)) ?? [])
 
         case .identity(let kind):
             if let kind {
-                appendUnique((try? store.search(query: kind, kinds: [.personalFact, .document], limit: 12)) ?? [])
+                appendUnique((try? store.hybridSearch(query: kind, kinds: [.personalFact, .document], limit: 12)) ?? [])
             }
             appendUnique((try? store.list(kinds: [.personalFact], limit: 12)) ?? [])
 
         case .invoice(let vendor):
             if let vendor {
-                appendUnique((try? store.search(query: "\(vendor) invoice receipt", kinds: [.invoice, .document], limit: 12)) ?? [])
+                appendUnique((try? store.hybridSearch(query: "\(vendor) invoice receipt", kinds: [.invoice, .document], limit: 12)) ?? [])
             }
             appendUnique((try? store.list(kinds: [.invoice], limit: 15)) ?? [])
-            appendUnique((try? store.search(query: "invoice receipt bill", kinds: [.document], limit: 8)) ?? [])
+            appendUnique((try? store.hybridSearch(query: "invoice receipt bill", kinds: [.document], limit: 8)) ?? [])
 
         case .documentAttachment(let topic):
             if let topic {
-                appendUnique((try? store.search(query: topic, kinds: [.document, .invoice], limit: 12)) ?? [])
+                appendUnique((try? store.hybridSearch(query: topic, kinds: [.document, .invoice], limit: 12)) ?? [])
             }
             appendUnique((try? store.list(kinds: [.document, .invoice], limit: 15)) ?? [])
 
         case .bankOrPayment:
-            appendUnique((try? store.search(query: "bank upi ifsc account iban payment", kinds: [.personalFact, .snippet], limit: 12)) ?? [])
+            appendUnique((try? store.hybridSearch(query: "bank upi ifsc account iban payment", kinds: [.personalFact, .snippet], limit: 12)) ?? [])
 
         case .genericQuery(let terms):
             if !terms.isEmpty {
-                appendUnique((try? store.search(query: terms.joined(separator: " "), limit: 12)) ?? [])
+                appendUnique((try? store.hybridSearch(query: terms.joined(separator: " "), limit: 12)) ?? [])
             }
             appendUnique((try? store.list(limit: 12)) ?? [])
         }

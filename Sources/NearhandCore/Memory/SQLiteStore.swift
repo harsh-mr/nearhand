@@ -18,21 +18,24 @@ public enum SQLiteStoreError: LocalizedError {
     }
 }
 
-/// Thread-safe local SQLite3 + FTS5 search index for Nearhand memory items.
+/// Thread-safe local SQLite3 + FTS5 + semantic vector search index for Nearhand memory items.
 public final class SQLiteStore: @unchecked Sendable {
     private var db: OpaquePointer?
     private let lock = NSRecursiveLock()
     public let path: String
+    public let embedder: TextEmbeddingProvider
 
-    public init(url: URL) throws {
+    public init(url: URL, embedder: TextEmbeddingProvider = HybridLocalEmbedder()) throws {
         try NearhandFileIO.ensureDirectory(url.deletingLastPathComponent())
         self.path = url.path
+        self.embedder = embedder
         try openAndMigrate()
         chmod(url.path, 0o600)
     }
 
-    public init(inMemory: Bool = true) throws {
+    public init(inMemory: Bool = true, embedder: TextEmbeddingProvider = HybridLocalEmbedder()) throws {
         self.path = inMemory ? ":memory:" : NearhandConfig.defaultDatabaseURL.path
+        self.embedder = embedder
         if !inMemory {
             try NearhandFileIO.ensureDirectory(NearhandConfig.defaultDatabaseURL.deletingLastPathComponent())
         }
@@ -94,6 +97,13 @@ public final class SQLiteStore: @unchecked Sendable {
                 tags,
                 body,
                 tokenize='unicode61'
+            );
+            """)
+        try execute("""
+            CREATE TABLE IF NOT EXISTS item_embeddings (
+                id TEXT PRIMARY KEY,
+                dims INTEGER NOT NULL,
+                vector BLOB NOT NULL
             );
             """)
     }
@@ -207,6 +217,29 @@ public final class SQLiteStore: @unchecked Sendable {
                     throw SQLiteStoreError.executeFailed(currentErrorMessage())
                 }
 
+                // Store safe semantic vector (never embeds Touch ID plaintext values).
+                try deleteEmbeddingRow(id: item.id)
+                let embedSource = item.requiresTouchID
+                    ? "\(item.title) \(item.tags.joined(separator: " "))"
+                    : "\(item.title) \(item.subtitle) \(item.tags.joined(separator: " ")) \(String(searchableBody.prefix(600)))"
+                if let vector = embedder.embed(embedSource), !vector.isEmpty {
+                    let blob = HybridLocalEmbedder.encodeVector(vector)
+                    let vecSQL = "INSERT INTO item_embeddings (id, dims, vector) VALUES (?, ?, ?);"
+                    var vecStmt: OpaquePointer?
+                    guard sqlite3_prepare_v2(db, vecSQL, -1, &vecStmt, nil) == SQLITE_OK, let vecStmt else {
+                        throw SQLiteStoreError.prepareFailed(currentErrorMessage())
+                    }
+                    defer { sqlite3_finalize(vecStmt) }
+                    bindText(vecStmt, index: 1, value: item.id)
+                    sqlite3_bind_int(vecStmt, 2, Int32(vector.count))
+                    blob.withUnsafeBytes { raw in
+                        sqlite3_bind_blob(vecStmt, 3, raw.baseAddress, Int32(raw.count), SQLITE_TRANSIENT)
+                    }
+                    guard sqlite3_step(vecStmt) == SQLITE_DONE else {
+                        throw SQLiteStoreError.executeFailed(currentErrorMessage())
+                    }
+                }
+
                 try execute("COMMIT;")
             } catch {
                 try? execute("ROLLBACK;")
@@ -228,9 +261,23 @@ public final class SQLiteStore: @unchecked Sendable {
         }
     }
 
+    private func deleteEmbeddingRow(id: String) throws {
+        let sql = "DELETE FROM item_embeddings WHERE id = ?;"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw SQLiteStoreError.prepareFailed(currentErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, index: 1, value: id)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw SQLiteStoreError.executeFailed(currentErrorMessage())
+        }
+    }
+
     public func delete(id: String) throws {
         try lock.withLock {
             try deleteFTSRow(id: id)
+            try deleteEmbeddingRow(id: id)
             let sql = "DELETE FROM items WHERE id = ?;"
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
@@ -375,6 +422,104 @@ public final class SQLiteStore: @unchecked Sendable {
                 }
             }
             sqlite3_bind_int(stmt, idx, Int32(max(1, limit)))
+            return readItems(from: stmt)
+        }
+    }
+
+    /// Combines FTS5 keyword matches with local semantic vector similarity (e.g., "cab bill" -> "Uber Trip Receipt").
+    public func hybridSearch(query: String, kinds: [MemoryKind]? = nil, limit: Int = 10) throws -> [MemoryItem] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return try list(kinds: kinds, limit: limit)
+        }
+
+        let keywordHits = try search(query: trimmed, kinds: kinds, limit: max(limit * 2, 20))
+        var scores: [String: Double] = [:]
+        var itemsByID: [String: MemoryItem] = [:]
+
+        for (rank, item) in keywordHits.enumerated() {
+            itemsByID[item.id] = item
+            // Smooth reciprocal-rank score for FTS5 hits.
+            scores[item.id, default: 0] += 0.65 / (1.0 + Double(rank) * 0.25)
+        }
+
+        if let queryVec = embedder.embed(trimmed) {
+            let candidates = try lock.withLock { () -> [(String, [Float])] in
+                var sql = "SELECT e.id, e.vector FROM item_embeddings e JOIN items i ON i.id = e.id"
+                if let kinds, !kinds.isEmpty {
+                    let placeholders = Array(repeating: "?", count: kinds.count).joined(separator: ", ")
+                    sql += " WHERE i.kind IN (\(placeholders))"
+                }
+                var stmt: OpaquePointer?
+                guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+                    return []
+                }
+                defer { sqlite3_finalize(stmt) }
+                if let kinds, !kinds.isEmpty {
+                    for (offset, kind) in kinds.enumerated() {
+                        bindText(stmt, index: Int32(offset + 1), value: kind.rawValue)
+                    }
+                }
+                var rows: [(String, [Float])] = []
+                while sqlite3_step(stmt) == SQLITE_ROW {
+                    guard let id = columnText(stmt, index: 0),
+                          let blobPtr = sqlite3_column_blob(stmt, 1)
+                    else { continue }
+                    let byteCount = Int(sqlite3_column_bytes(stmt, 1))
+                    let data = Data(bytes: blobPtr, count: byteCount)
+                    rows.append((id, HybridLocalEmbedder.decodeVector(data)))
+                }
+                return rows
+            }
+
+            let semanticMatches = candidates.compactMap { id, vec -> (String, Float)? in
+                let sim = HybridLocalEmbedder.cosineSimilarity(queryVec, vec)
+                return sim >= 0.22 ? (id, sim) : nil
+            }.sorted { $0.1 > $1.1 }
+
+            let missingIDs = semanticMatches.prefix(limit * 2).map(\.0).filter { itemsByID[$0] == nil }
+            if !missingIDs.isEmpty {
+                let fetched = try fetchItems(ids: missingIDs)
+                for item in fetched {
+                    itemsByID[item.id] = item
+                }
+            }
+
+            for (id, sim) in semanticMatches.prefix(limit * 2) {
+                if itemsByID[id] != nil {
+                    scores[id, default: 0] += Double(sim) * 0.85
+                }
+            }
+        }
+
+        let ranked = scores.compactMap { id, score -> (MemoryItem, Double)? in
+            guard let item = itemsByID[id] else { return nil }
+            return (item, score)
+        }.sorted { lhs, rhs in
+            if abs(lhs.1 - rhs.1) > 0.001 { return lhs.1 > rhs.1 }
+            return lhs.0.updatedAt > rhs.0.updatedAt
+        }
+
+        return Array(ranked.prefix(max(1, limit)).map(\.0))
+    }
+
+    private func fetchItems(ids: [String]) throws -> [MemoryItem] {
+        guard !ids.isEmpty else { return [] }
+        return try lock.withLock {
+            let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ", ")
+            let sql = """
+                SELECT id, kind, title, value, subtitle, file_path, source, source_label,
+                       tags_json, requires_touch_id, fields_json, updated_at
+                FROM items WHERE id IN (\(placeholders));
+                """
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+                throw SQLiteStoreError.prepareFailed(currentErrorMessage())
+            }
+            defer { sqlite3_finalize(stmt) }
+            for (offset, id) in ids.enumerated() {
+                bindText(stmt, index: Int32(offset + 1), value: id)
+            }
             return readItems(from: stmt)
         }
     }
