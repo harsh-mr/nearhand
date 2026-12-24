@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: swift --version
+
+      - name: Build (debug)
+        run: swift build
+
+      - name: Test
+        run: swift test
+
+      - name: Check build script syntax
+        run: bash -n scripts/build-app.sh
+
+      - name: Build & verify Nearhand.app bundle
+        run: ./scripts/build-app.sh
+
+      - name: Smoke-test CLI
+        run: |
+          ./.build/release/nearhand-cli doctor
+          ./.build/release/nearhand-cli guard "test sk-proj-1234567890abcdefghijklmnop"
