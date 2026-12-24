@@ -2,25 +2,50 @@ import ApplicationServices
 import CoreGraphics
 import Foundation
 
-/// Global event tap listening for the user's Smart Paste hotkey (default ⌃⇧V)
+public struct HotkeyBinding: Sendable {
+    public var id: String
+    public var config: HotkeyConfig
+    public var onTrigger: @Sendable () -> Void
+
+    public init(id: String, config: HotkeyConfig, onTrigger: @escaping @Sendable () -> Void) {
+        self.id = id
+        self.config = config
+        self.onTrigger = onTrigger
+    }
+}
+
+/// Single global CGEventTap supporting multiple shortcuts (Smart Paste, Ask Bar, Voice Dictation)
 /// without swallowing regular typing.
 public final class GlobalHotkeyMonitor: @unchecked Sendable {
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
-    private var config: HotkeyConfig
-    private let onTrigger: @Sendable () -> Void
+    private let lock = NSLock()
+    private var bindings: [HotkeyBinding]
 
     public init(config: HotkeyConfig, onTrigger: @escaping @Sendable () -> Void) {
-        self.config = config
-        self.onTrigger = onTrigger
+        self.bindings = [HotkeyBinding(id: "primary", config: config, onTrigger: onTrigger)]
+    }
+
+    public init(bindings: [HotkeyBinding]) {
+        self.bindings = bindings
     }
 
     deinit {
         stop()
     }
 
-    public func updateConfig(_ newConfig: HotkeyConfig) {
-        self.config = newConfig
+    public func updateConfig(_ newConfig: HotkeyConfig, id: String = "primary") {
+        lock.lock()
+        defer { lock.unlock() }
+        if let idx = bindings.firstIndex(where: { $0.id == id }) {
+            bindings[idx].config = newConfig
+        }
+    }
+
+    public func setBindings(_ newBindings: [HotkeyBinding]) {
+        lock.lock()
+        bindings = newBindings
+        lock.unlock()
     }
 
     @discardableResult
@@ -42,9 +67,9 @@ public final class GlobalHotkeyMonitor: @unchecked Sendable {
                     }
                     return Unmanaged.passUnretained(event)
                 }
-                if type == .keyDown && monitor.matches(event) {
+                if type == .keyDown, let handler = monitor.matchingHandler(for: event) {
                     DispatchQueue.main.async {
-                        monitor.onTrigger()
+                        handler()
                     }
                     return nil
                 }
@@ -77,13 +102,22 @@ public final class GlobalHotkeyMonitor: @unchecked Sendable {
         }
     }
 
-    private func matches(_ event: CGEvent) -> Bool {
+    private func matchingHandler(for event: CGEvent) -> (@Sendable () -> Void)? {
         let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
-        guard keyCode == config.keyCode else { return false }
         let relevantMask: UInt64 =
             HotkeyConfig.controlMask | HotkeyConfig.shiftMask
             | HotkeyConfig.optionMask | HotkeyConfig.commandMask
         let eventMods = event.flags.rawValue & relevantMask
-        return eventMods == (config.modifiers & relevantMask)
+
+        lock.lock()
+        let snapshot = bindings
+        lock.unlock()
+
+        for binding in snapshot {
+            if binding.config.keyCode == keyCode && (binding.config.modifiers & relevantMask) == eventMods {
+                return binding.onTrigger
+            }
+        }
+        return nil
     }
 }

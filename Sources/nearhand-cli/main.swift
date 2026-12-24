@@ -19,13 +19,14 @@ case "doctor":
     } else {
         dbStatus = "Not initialized yet"
     }
-    print("Nearhand Doctor")
+    print("Nearhand Doctor (Phases 1–4)")
     print("- macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)")
     print("- Accessibility trusted: \(ScreenContextReader.isAccessibilityTrusted)")
-    print("- Hotkey: \(config.hotkey.displayLabel)")
+    print("- Shortcuts: Smart Paste \(config.hotkey.displayLabel) | Ask \(config.askHotkey.displayLabel) | Dictate \(config.dictationHotkey.displayLabel)")
     print("- Config: \(NearhandConfig.configFileURL.path)")
     print("- Database: \(dbStatus)")
     print("- Watched folders: \(config.watchedFolders.joined(separator: ", "))")
+    print("- Local Chrome Bridge: \(config.enableLocalBridge ? "Enabled (127.0.0.1:\(config.localBridgePort))" : "Disabled")")
     if let endpoint = config.localBrainEndpoint, !endpoint.isEmpty {
         let valid = (try? LoopbackLLMBrain(endpointString: endpoint, model: config.localBrainModel)) != nil
         print("- Local LLM endpoint: \(endpoint) (loopback valid: \(valid))")
@@ -76,6 +77,62 @@ case "query":
         exit(1)
     }
 
+case "ask":
+    let query = args.dropFirst().joined(separator: " ")
+    do {
+        let store = try SQLiteStore(url: NearhandConfig.defaultDatabaseURL)
+        let vault = PersonalVault(fileURL: NearhandConfig.defaultVaultURL)
+        let ask = AskEngine(store: store, vault: vault)
+        let results = ask.search(query: query, limit: 6)
+        for (idx, res) in results.enumerated() {
+            print("\(idx + 1). [\(res.badge)] \(res.title) — \(res.subtitle)")
+        }
+    } catch {
+        fputs("Error: \(error.localizedDescription)\n", stderr)
+        exit(1)
+    }
+
+case "dictate-clean":
+    let raw = args.dropFirst().joined(separator: " ")
+    print(DictationFormatter.clean(raw))
+
+case "brief":
+    guard args.count >= 2 else {
+        fputs("Usage: nearhand-cli brief <transcript-file>\n", stderr)
+        exit(1)
+    }
+    let path = (args[1] as NSString).expandingTildeInPath
+    guard let text = try? String(contentsOfFile: path, encoding: .utf8) else {
+        fputs("Could not read file: \(path)\n", stderr)
+        exit(1)
+    }
+    let brief = MeetingBriefEngine.generate(from: text)
+    print("Summary: \(brief.summary)")
+    print("Decisions (\(brief.decisions.count)): \(brief.decisions.joined(separator: " | "))")
+    print("Open Questions (\(brief.openQuestions.count)): \(brief.openQuestions.joined(separator: " | "))")
+    print("Action Items (\(brief.actionItems.count)):")
+    for item in brief.actionItems {
+        print("  - \(item.text)\(item.owner.map { " [\($0)]" } ?? "")\(item.duePhrase.map { " (\($0))" } ?? "")")
+    }
+    print("Scheduled Events (\(brief.scheduledEvents.count)):")
+    for evt in brief.scheduledEvents {
+        print("  - \(evt.title) (\(evt.whenPhrase))")
+    }
+
+case "control":
+    let cmd = args.dropFirst().joined(separator: " ")
+    let engine = AppControlEngine()
+    let plan = engine.plan(request: cmd)
+    print("Action: \(plan.action.summary)")
+    switch plan.safety {
+    case .allow:
+        print("Safety Gate: ALLOW")
+    case .confirm(let reason):
+        print("Safety Gate: CONFIRM (\(reason))")
+    case .deny(let reason):
+        print("Safety Gate: DENY (\(reason))")
+    }
+
 case "guard":
     guard args.count >= 2 else {
         fputs("Usage: nearhand-cli guard \"<text>\"\n", stderr)
@@ -95,13 +152,16 @@ case "guard":
 
 default:
     print("""
-    nearhand-cli — local utilities for Nearhand (Paste without copying)
+    nearhand-cli — local utilities for Nearhand (Phases 1–4)
 
     Commands:
       doctor                              Check permissions, local DB, and config
       index [folder]                      Pre-index a folder (default ~/Downloads)
       query --title ... --field ...       Test Smart Paste ranking from the terminal
-            [--url ...] [--chat ...]
+      ask "<query>"                       Search local memory or parse an action
+      dictate-clean "<raw speech>"        Test offline filler & punctuation cleanup
+      brief <transcript.txt>              Generate an offline meeting brief
+      control "<command>"                 Dry-run App Control router & Safety Gate
       guard "<text>"                      Scan and redact secrets locally
     """)
 }

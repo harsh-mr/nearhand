@@ -13,13 +13,24 @@ struct MainWindowView: View {
             VaultTab(state: state)
                 .tabItem { Label("Vault", systemImage: "lock.shield") }
 
+            MeetingsTab(state: state)
+                .tabItem { Label("Meetings", systemImage: "waveform.and.mic") }
+
+            FormsAndControlTab(state: state)
+                .tabItem { Label("Forms & Control", systemImage: "rectangle.and.hand.point.up.left") }
+
+            VoiceAndAskTab(state: state)
+                .tabItem { Label("Voice & Ask", systemImage: "mic.badge.plus") }
+
             SourcesTab(state: state)
-                .tabItem { Label("Sources & Modules", systemImage: "slider.horizontal.3") }
+                .tabItem { Label("Sources & Privacy", systemImage: "slider.horizontal.3") }
         }
         .padding(16)
-        .frame(minWidth: 700, minHeight: 500)
+        .frame(minWidth: 780, minHeight: 560)
     }
 }
+
+// MARK: - Tab 1: Try It Playground
 
 private struct PlaygroundTab: View {
     @ObservedObject var state: NearhandAppState
@@ -31,16 +42,15 @@ private struct PlaygroundTab: View {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Paste without copying")
+                        Text("Nearhand — Your All-in-One Local Mac Assistant")
                             .font(.title2.weight(.semibold))
-                        Text("Press \(state.config.hotkey.displayLabel) in any app. Nearhand checks your local Mac only and asks before inserting.")
+                        Text("Smart Paste (\(state.config.hotkey.displayLabel)) · Ask Your Mac (\(state.config.askHotkey.displayLabel)) · Voice Dictation (\(state.config.dictationHotkey.displayLabel))")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Seed Sample Data") {
-                        state.seedSampleData()
-                    }
+                    Button("Seed Sample Data") { state.seedSampleData() }
+                    Button("Open Ask Bar") { state.onTriggerAskBar?() }
                 }
 
                 if let msg = state.playgroundResult {
@@ -51,7 +61,7 @@ private struct PlaygroundTab: View {
                         .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.12)))
                 }
 
-                GroupBox("Simulate Smart Paste Popups") {
+                GroupBox("Test Smart Paste (Paste Without Copying)") {
                     VStack(alignment: .leading, spacing: 8) {
                         scenarioRow(
                             title: "IndiGo Flight Check-In",
@@ -90,7 +100,7 @@ private struct PlaygroundTab: View {
                     .padding(6)
                 }
 
-                GroupBox("Secret-Leak Guard Tester") {
+                GroupBox("Test Secret-Leak Guard") {
                     VStack(alignment: .leading, spacing: 8) {
                         TextField("Paste sample text to scan locally", text: $leakTestInput)
                             .textFieldStyle(.roundedBorder)
@@ -109,15 +119,11 @@ private struct PlaygroundTab: View {
                                 }
                             }
                             if let warning = state.guardMessage {
-                                Text(warning)
-                                    .font(.caption)
-                                    .foregroundStyle(.orange)
+                                Text(warning).font(.caption).foregroundStyle(.orange)
                             }
                         }
                         if !leakTestOutput.isEmpty {
-                            Text(leakTestOutput)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.secondary)
+                            Text(leakTestOutput).font(.caption.monospaced()).foregroundStyle(.secondary)
                         }
                     }
                     .padding(6)
@@ -133,12 +139,12 @@ private struct PlaygroundTab: View {
                 Text(subtitle).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            Button("Test Smart Paste") {
-                state.onSimulateContext?(context)
-            }
+            Button("Test Smart Paste") { state.onSimulateContext?(context) }
         }
     }
 }
+
+// MARK: - Tab 2: Personal Vault
 
 private struct VaultTab: View {
     @ObservedObject var state: NearhandAppState
@@ -163,20 +169,12 @@ private struct VaultTab: View {
                 }
                 .frame(width: 150)
 
-                TextField("Label (e.g. Home Address)", text: $label)
-                    .textFieldStyle(.roundedBorder)
-                TextField("Value", text: $value)
-                    .textFieldStyle(.roundedBorder)
-                Toggle("Touch ID", isOn: $requiresTouchID)
-                    .toggleStyle(.checkbox)
+                TextField("Label (e.g. Home Address)", text: $label).textFieldStyle(.roundedBorder)
+                TextField("Value", text: $value).textFieldStyle(.roundedBorder)
+                Toggle("Touch ID", isOn: $requiresTouchID).toggleStyle(.checkbox)
                 Button("Add") {
                     guard !label.isEmpty, !value.isEmpty else { return }
-                    state.addVaultEntry(
-                        label: label,
-                        category: category,
-                        value: value,
-                        requiresTouchID: requiresTouchID
-                    )
+                    state.addVaultEntry(label: label, category: category, value: value, requiresTouchID: requiresTouchID)
                     label = ""
                     value = ""
                 }
@@ -184,13 +182,9 @@ private struct VaultTab: View {
             }
 
             HStack {
-                Button("Pin Document File (Resume, ID Scan)…") {
-                    pickPinnedFile()
-                }
+                Button("Pin Document File (Resume, ID Scan)…") { pickPinnedFile() }
                 Spacer()
-                Text("\(state.vaultEntries.count) vault entries")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text("\(state.vaultEntries.count) vault entries").font(.caption).foregroundStyle(.secondary)
             }
 
             List {
@@ -200,14 +194,10 @@ private struct VaultTab: View {
                             HStack(spacing: 6) {
                                 Text(entry.label).font(.subheadline.weight(.medium))
                                 if entry.requiresTouchID {
-                                    Image(systemName: "touchid")
-                                        .font(.caption2)
-                                        .foregroundStyle(.orange)
+                                    Image(systemName: "touchid").font(.caption2).foregroundStyle(.orange)
                                 }
                             }
-                            Text(entry.category.displayName)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            Text(entry.category.displayName).font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
                         Text(entry.requiresTouchID ? "Encrypted" : entry.value)
@@ -243,6 +233,264 @@ private struct VaultTab: View {
     }
 }
 
+// MARK: - Tab 3: Offline Meetings + Apple Reminders & Calendar Export
+
+private struct MeetingsTab: View {
+    @ObservedObject var state: NearhandAppState
+    @State private var draftTitle: String = ""
+    @State private var draftTranscript: String = "Priya: We decided to launch v1 next Tuesday.\nHarsh: I will send the final pricing sheet by Friday.\nPriya: Should we include annual billing?\nHarsh: Let's meet tomorrow at 3pm for the launch review."
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Offline Call & Meeting Notes")
+                            .font(.title3.weight(.semibold))
+                        Text("Records locally on-device (no bots), writes structured briefs, and exports to Apple Reminders & Calendar.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(state.isRecordingMeeting ? "Stop & Write Brief" : "Start Offline Recording") {
+                        state.toggleMeetingRecording(title: draftTitle.isEmpty ? nil : draftTitle)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(state.isRecordingMeeting ? .red : .accentColor)
+                }
+
+                if let msg = state.meetingStatusMessage {
+                    Text(msg).font(.caption).foregroundStyle(.secondary)
+                }
+
+                if state.isRecordingMeeting {
+                    GroupBox("Live On-Device Transcript") {
+                        Text(state.liveMeetingTranscript.isEmpty ? "Listening…" : state.liveMeetingTranscript)
+                            .font(.body)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(6)
+                    }
+                }
+
+                GroupBox("Generate Brief From Notes / Transcript (Offline)") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        TextField("Meeting Title (e.g. Launch Sync)", text: $draftTitle)
+                            .textFieldStyle(.roundedBorder)
+                        TextEditor(text: $draftTranscript)
+                            .font(.caption.monospaced())
+                            .frame(height: 90)
+                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.25)))
+                        Button("Generate Local Brief & Save") {
+                            state.generateBriefFromPastedTranscript(title: draftTitle, transcript: draftTranscript)
+                        }
+                    }
+                    .padding(6)
+                }
+
+                ForEach(state.meetings) { session in
+                    GroupBox(session.title) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            if let brief = session.brief {
+                                if !brief.summary.isEmpty {
+                                    Text(brief.summary).font(.subheadline)
+                                }
+                                if !brief.decisions.isEmpty {
+                                    Text("Decisions: " + brief.decisions.joined(separator: " • "))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                if !brief.openQuestions.isEmpty {
+                                    Text("Open Questions: " + brief.openQuestions.joined(separator: " • "))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                if !brief.actionItems.isEmpty {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Action Items (\(brief.actionItems.count)):").font(.caption.weight(.semibold))
+                                        ForEach(brief.actionItems) { item in
+                                            Text("• \(item.text)\(item.owner.map { " [\($0)]" } ?? "")\(item.duePhrase.map { " (\($0))" } ?? "")")
+                                                .font(.caption)
+                                        }
+                                    }
+                                }
+                                if !brief.scheduledEvents.isEmpty {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Scheduled Follow-Ups (\(brief.scheduledEvents.count)):").font(.caption.weight(.semibold))
+                                        ForEach(brief.scheduledEvents) { evt in
+                                            Text("• \(evt.title) (\(evt.whenPhrase))").font(.caption)
+                                        }
+                                    }
+                                }
+                                HStack {
+                                    Button("Add Tasks to Reminders") { state.exportMeetingReminders(session: session) }
+                                        .disabled(brief.actionItems.isEmpty)
+                                    Button("Add Events to Calendar") { state.exportMeetingEvents(session: session) }
+                                        .disabled(brief.scheduledEvents.isEmpty)
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(6)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Tab 4: Multi-Field Form Filler & Approved App Control
+
+private struct FormsAndControlTab: View {
+    @ObservedObject var state: NearhandAppState
+    @State private var controlCommand: String = "tile left"
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                GroupBox("Multi-Field Form Filler (Never Auto-Submits)") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Button("Inspect Active Window") { state.inspectActiveForm() }
+                            Button("Try Demo Form Preview") { state.buildDemoFormPlan() }
+                            if state.activeFormPlan != nil {
+                                Button("Approve & Fill Fields") { state.executeActiveFormPlan() }
+                                    .buttonStyle(.borderedProminent)
+                            }
+                        }
+                        if let msg = state.formStatusMessage {
+                            Text(msg).font(.caption).foregroundStyle(.secondary)
+                        }
+                        if let plan = state.activeFormPlan {
+                            ForEach(plan.matches) { match in
+                                HStack {
+                                    Image(systemName: match.suggestion.requiresTouchID ? "touchid" : "checkmark.circle.fill")
+                                        .foregroundStyle(match.suggestion.requiresTouchID ? .orange : .green)
+                                    Text(match.field.label).font(.caption.weight(.semibold))
+                                    Text("→").foregroundStyle(.tertiary)
+                                    Text(match.suggestion.displayValue).font(.caption.monospaced())
+                                    Spacer()
+                                    Text(match.suggestion.reason).font(.caption2).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                    .padding(6)
+                }
+
+                GroupBox("Approved App Control (Deterministic Safety Gate)") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            TextField("Try: tile left, maximize, open Safari, close tab, export as PDF", text: $controlCommand)
+                                .textFieldStyle(.roundedBorder)
+                            Button("Run") { state.runControlCommand(controlCommand) }
+                        }
+                        HStack(spacing: 8) {
+                            Button("Tile Left") { state.runControlCommand("tile left") }
+                            Button("Tile Right") { state.runControlCommand("tile right") }
+                            Button("Maximize") { state.runControlCommand("maximize") }
+                            Button("Center") { state.runControlCommand("center window") }
+                        }
+                        if let pending = state.pendingControlPlan {
+                            HStack {
+                                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                                Text("Confirm action: \(pending.action.summary)").font(.caption.weight(.semibold))
+                                Spacer()
+                                Button("Allow Once") { state.approvePendingControlPlan() }
+                                    .buttonStyle(.borderedProminent)
+                                Button("Cancel") { state.cancelPendingControlPlan() }
+                            }
+                            .padding(8)
+                            .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.12)))
+                        }
+                        if let msg = state.controlStatusMessage {
+                            Text(msg).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(6)
+                }
+
+                GroupBox("Local Action Audit Log (action-log.jsonl)") {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if state.auditEntries.isEmpty {
+                            Text("No actions logged yet.").font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            ForEach(state.auditEntries.prefix(10)) { entry in
+                                HStack {
+                                    Text(entry.actionSummary).font(.caption.weight(.medium))
+                                    Text("· \(entry.targetApp)").font(.caption).foregroundStyle(.secondary)
+                                    Spacer()
+                                    Text(entry.outcome).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                            }
+                        }
+                    }
+                    .padding(6)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Tab 5: Voice Dictation & Ask Bar
+
+private struct VoiceAndAskTab: View {
+    @ObservedObject var state: NearhandAppState
+    @State private var sampleSpeech: String = "um hey priya comma i mean can you send the invoice new line thanks period"
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                GroupBox("Offline Voice Dictation (\(state.config.dictationHotkey.displayLabel))") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Button(state.isDictating ? "Stop & Paste" : "Start Offline Dictation") {
+                                state.toggleVoiceDictation()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(state.isDictating ? .red : .accentColor)
+
+                            Text(state.isSpeechAuthorized && state.isMicAuthorized ? "Mic & Speech Ready" : "Permissions requested on first start")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        if let msg = state.voiceStatusMessage {
+                            Text(msg).font(.caption).foregroundStyle(.secondary)
+                        }
+                        if !state.liveDictationText.isEmpty {
+                            Text(state.liveDictationText)
+                                .font(.body)
+                                .padding(8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.1)))
+                        }
+                    }
+                    .padding(6)
+                }
+
+                GroupBox("Filler & Punctuation Cleanup Preview") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        TextField("Sample raw speech", text: $sampleSpeech).textFieldStyle(.roundedBorder)
+                        Text("Cleaned: \(DictationFormatter.clean(sampleSpeech))")
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(6)
+                }
+
+                GroupBox("Ask Your Mac Bar (\(state.config.askHotkey.displayLabel))") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Press \(state.config.askHotkey.displayLabel) anywhere to search Vault, Downloads, Meetings, Calendar, or run commands like \"remind me to send invoice tomorrow at 3pm\", \"fill form\", or \"tile left\".")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Button("Open Ask Bar Now") { state.onTriggerAskBar?() }
+                    }
+                    .padding(6)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Tab 6: Sources, Local Bridge & Privacy
+
 private struct SourcesTab: View {
     @ObservedObject var state: NearhandAppState
     @State private var llmEndpointDraft: String = ""
@@ -250,20 +498,18 @@ private struct SourcesTab: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                GroupBox("Permissions & Shortcut") {
+                GroupBox("Permissions & Shortcuts") {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Label(
-                                state.isAccessibilityTrusted ? "Accessibility enabled" : "Accessibility needed for ⌃⇧V",
+                                state.isAccessibilityTrusted ? "Accessibility enabled" : "Accessibility needed for hotkeys & smart paste",
                                 systemImage: state.isAccessibilityTrusted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
                             )
                             .foregroundStyle(state.isAccessibilityTrusted ? .green : .orange)
                             Spacer()
                             Button("Request Access") {
                                 ScreenContextReader.promptForAccessibility()
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                                    state.refreshPermissions()
-                                }
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { state.refreshPermissions() }
                             }
                             Button("Open Settings") {
                                 if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
@@ -310,32 +556,60 @@ private struct SourcesTab: View {
                             get: { state.config.enableContacts },
                             set: { state.toggleContacts($0) }
                         ))
+                        Toggle("Read Apple Calendar events & flight PNRs (read-only)", isOn: Binding(
+                            get: { state.config.enableCalendarRead },
+                            set: { state.toggleCalendarRead($0) }
+                        ))
                         Toggle("Keep recent clipboard history (skips password managers)", isOn: Binding(
                             get: { state.config.enableClipboardHistory },
-                            set: {
-                                state.config.enableClipboardHistory = $0
-                                state.saveConfig()
-                            }
+                            set: { state.config.enableClipboardHistory = $0; state.saveConfig() }
                         ))
-                        Toggle("Warn before pasting secrets (Secret-Leak Guard)", isOn: Binding(
+                        Toggle("Secret-Leak Guard (warn before pasting secrets)", isOn: Binding(
                             get: { state.config.enablePrivacyGuard },
-                            set: {
-                                state.config.enablePrivacyGuard = $0
-                                state.saveConfig()
-                            }
+                            set: { state.config.enablePrivacyGuard = $0; state.saveConfig() }
                         ))
+                        Toggle("Enable Offline Voice Dictation (\(state.config.dictationHotkey.displayLabel))", isOn: Binding(
+                            get: { state.config.enableVoiceDictation },
+                            set: { state.config.enableVoiceDictation = $0; state.saveConfig() }
+                        ))
+                        Toggle("Enable Approved App Control", isOn: Binding(
+                            get: { state.config.enableAppControl },
+                            set: { state.config.enableAppControl = $0; state.saveConfig() }
+                        ))
+                    }
+                    .padding(6)
+                }
+
+                GroupBox("Optional Local-Only Chrome Bridge (127.0.0.1)") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Toggle("Run local bridge on 127.0.0.1:\(state.config.localBridgePort) for Chrome extension", isOn: Binding(
+                            get: { state.config.enableLocalBridge },
+                            set: { state.config.enableLocalBridge = $0; state.saveConfig() }
+                        ))
+                        Text("Load chrome-extension/ unpacked in Chrome and paste this token so Gmail confirmations/PNRs stay 100% local:")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        HStack {
+                            Text(state.config.localBridgeToken)
+                                .font(.caption.monospaced())
+                                .textSelection(.enabled)
+                            Spacer()
+                            Button("Copy Token") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(state.config.localBridgeToken, forType: .string)
+                            }
+                        }
                     }
                     .padding(6)
                 }
 
                 GroupBox("Optional Local Model (Loopback Only)") {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Defaults to instant zero-download local rules. Optionally point to local MLX/Ollama on 127.0.0.1.")
+                        Text("Instant local rules run by default. Optionally connect local MLX/Ollama on 127.0.0.1.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         HStack {
-                            TextField("http://127.0.0.1:11434", text: $llmEndpointDraft)
-                                .textFieldStyle(.roundedBorder)
+                            TextField("http://127.0.0.1:11434", text: $llmEndpointDraft).textFieldStyle(.roundedBorder)
                             Button("Save") {
                                 let trimmed = llmEndpointDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                                 state.config.localBrainEndpoint = trimmed.isEmpty ? nil : trimmed
@@ -344,27 +618,20 @@ private struct SourcesTab: View {
                         }
                     }
                     .padding(6)
-                    .onAppear {
-                        llmEndpointDraft = state.config.localBrainEndpoint ?? ""
-                    }
+                    .onAppear { llmEndpointDraft = state.config.localBrainEndpoint ?? "" }
                 }
 
-                GroupBox("Ecosystem Modules (1 Core → Plug-in Modules)") {
+                GroupBox("All Active Modules (Phases 1–4)") {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(NearhandModule.allCases) { module in
                             HStack(alignment: .top) {
-                                Image(systemName: module.isAvailableInCurrentPhase ? "checkmark.seal.fill" : "circle.dashed")
-                                    .foregroundStyle(module.isAvailableInCurrentPhase ? .green : .secondary)
+                                Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
                                 VStack(alignment: .leading, spacing: 2) {
                                     HStack {
                                         Text(module.title).font(.subheadline.weight(.medium))
-                                        Text(module.phaseLabel)
-                                            .font(.caption2)
-                                            .foregroundStyle(module.isAvailableInCurrentPhase ? .green : .secondary)
+                                        Text(module.phaseLabel).font(.caption2).foregroundStyle(.green)
                                     }
-                                    Text(module.summary)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                    Text(module.summary).font(.caption).foregroundStyle(.secondary)
                                 }
                             }
                         }

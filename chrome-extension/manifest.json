@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Nearhand Local Bridge",
+  "version": "0.1.0",
+  "description": "Optional local-only companion for Nearhand on macOS. Captures confirmation pages (PNRs, receipts) directly to 127.0.0.1 — never talks to the internet.",
+  "permissions": ["activeTab", "scripting", "storage"],
+  "host_permissions": ["http://127.0.0.1:47821/*"],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Nearhand Local Bridge"
+  }
+}

@@ -12,6 +12,8 @@ public enum MemoryKind: String, Codable, CaseIterable, Equatable, Sendable {
     case snippet
     case clipboard
     case contact
+    case meetingNote
+    case calendarEvent
 }
 
 public enum MemorySource: String, Codable, CaseIterable, Equatable, Sendable {
@@ -21,6 +23,9 @@ public enum MemorySource: String, Codable, CaseIterable, Equatable, Sendable {
     case contacts
     case clipboard
     case manual
+    case meetings
+    case calendar
+    case chromeExtension
 }
 
 public struct MemoryItem: Codable, Equatable, Identifiable, Sendable {
@@ -282,6 +287,7 @@ public enum NearhandModule: String, Codable, CaseIterable, Identifiable, Sendabl
     case smartPaste
     case privacyGuard
     case voiceDictation
+    case askBar
     case meetingNotes
     case formFiller
     case appControl
@@ -293,6 +299,7 @@ public enum NearhandModule: String, Codable, CaseIterable, Identifiable, Sendabl
         case .smartPaste: return "Smart Paste & File Attach"
         case .privacyGuard: return "Secret-Leak Guard"
         case .voiceDictation: return "Local Voice Dictation"
+        case .askBar: return "Ask Your Mac Bar"
         case .meetingNotes: return "Offline Call & Meeting Notes"
         case .formFiller: return "Multi-Field Form Filler"
         case .appControl: return "Approved App Control"
@@ -302,9 +309,9 @@ public enum NearhandModule: String, Codable, CaseIterable, Identifiable, Sendabl
     public var phaseLabel: String {
         switch self {
         case .smartPaste, .privacyGuard: return "Phase 1 · Active"
-        case .voiceDictation: return "Phase 2 · Coming Next"
-        case .meetingNotes, .formFiller: return "Phase 3 · Planned"
-        case .appControl: return "Phase 4 · Planned"
+        case .voiceDictation, .askBar: return "Phase 2 · Active"
+        case .meetingNotes, .formFiller: return "Phase 3 · Active"
+        case .appControl: return "Phase 4 · Active"
         }
     }
 
@@ -315,23 +322,25 @@ public enum NearhandModule: String, Codable, CaseIterable, Identifiable, Sendabl
         case .privacyGuard:
             return "Catches API keys, cards, PAN/SSN, and Vault secrets before they get pasted into chats or browsers."
         case .voiceDictation:
-            return "Hold Fn to dictate locally on Apple Neural Engine, or tap ⌥Space to ask your Mac anything."
+            return "Press ⌥D to dictate offline on-device with automatic filler cleanup and smart punctuation."
+        case .askBar:
+            return "Press ⌥Space anywhere to search everything on your Mac or trigger reminders, forms, and safe commands."
         case .meetingNotes:
-            return "Bot-free local call capture with summaries and one-click export to Apple Calendar & Reminders."
+            return "Offline meeting capture, structured briefs (summary, decisions, tasks, events), and export to Apple Reminders & Calendar."
         case .formFiller:
-            return "Reads PDFs and fills multi-field web portals for you, pausing before Submit."
+            return "Reads visible form fields locally, matches your Vault/Downloads, lets you review, and fills without ever clicking Submit."
         case .appControl:
-            return "Runs multi-step tasks across Mac apps with click-to-approve safety checks."
+            return "Window tiling, closed menu-bar commands, and safe app control guarded by a deterministic Safety Gate and local audit log."
         }
     }
 
     public var isAvailableInCurrentPhase: Bool {
-        self == .smartPaste || self == .privacyGuard
+        true
     }
 }
 
 public struct HotkeyConfig: Codable, Equatable, Sendable {
-    /// Carbon virtual key code (default 9 = ANSI V).
+    /// Carbon virtual key code (e.g. 9 = ANSI V, 49 = Space, 2 = ANSI D).
     public var keyCode: UInt16
     /// Raw CGEventFlags mask (control = 0x40000, shift = 0x20000, command = 0x100000, option = 0x80000).
     public var modifiers: UInt64
@@ -352,6 +361,18 @@ public struct HotkeyConfig: Codable, Equatable, Sendable {
         keyCode: 9,
         modifiers: commandMask | shiftMask,
         displayLabel: "⌘⇧V"
+    )
+
+    public static let defaultAskBar = HotkeyConfig(
+        keyCode: 49,
+        modifiers: optionMask,
+        displayLabel: "⌥Space"
+    )
+
+    public static let defaultDictation = HotkeyConfig(
+        keyCode: 2,
+        modifiers: optionMask,
+        displayLabel: "⌥D"
     )
 
     public init(keyCode: UInt16, modifiers: UInt64, displayLabel: String) {
@@ -409,10 +430,18 @@ public enum PrivacyPolicy {
 
 public struct NearhandConfig: Codable, Equatable, Sendable {
     public var hotkey: HotkeyConfig
+    public var askHotkey: HotkeyConfig
+    public var dictationHotkey: HotkeyConfig
     public var watchedFolders: [String]
     public var enableContacts: Bool
+    public var enableCalendarRead: Bool
     public var enableClipboardHistory: Bool
     public var enablePrivacyGuard: Bool
+    public var enableVoiceDictation: Bool
+    public var enableAppControl: Bool
+    public var enableLocalBridge: Bool
+    public var localBridgePort: UInt16
+    public var localBridgeToken: String
     public var localBrainEndpoint: String?
     public var localBrainModel: String
     public var enabledModules: [NearhandModule]
@@ -441,21 +470,103 @@ public struct NearhandConfig: Codable, Equatable, Sendable {
         appSupportDirectory.appendingPathComponent("vault.enc")
     }
 
+    public static var defaultMeetingsDirectory: URL {
+        appSupportDirectory.appendingPathComponent("meetings", isDirectory: true)
+    }
+
+    public static var defaultAuditLogURL: URL {
+        appSupportDirectory.appendingPathComponent("action-log.jsonl")
+    }
+
     public static func `default`() -> NearhandConfig {
         let downloads = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Downloads").path
         return NearhandConfig(
             hotkey: .defaultSmartPaste,
+            askHotkey: .defaultAskBar,
+            dictationHotkey: .defaultDictation,
             watchedFolders: [downloads],
             enableContacts: false,
+            enableCalendarRead: false,
             enableClipboardHistory: true,
             enablePrivacyGuard: true,
+            enableVoiceDictation: true,
+            enableAppControl: true,
+            enableLocalBridge: false,
+            localBridgePort: 47821,
+            localBridgeToken: UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(24).lowercased(),
             localBrainEndpoint: nil,
             localBrainModel: "gemma4:e2b",
-            enabledModules: [.smartPaste, .privacyGuard],
+            enabledModules: NearhandModule.allCases,
             blockedApps: [],
             guardTargetApps: Array(PrivacyPolicy.defaultGuardTargetBundleIDs).sorted()
         )
+    }
+
+    public init(
+        hotkey: HotkeyConfig,
+        askHotkey: HotkeyConfig = .defaultAskBar,
+        dictationHotkey: HotkeyConfig = .defaultDictation,
+        watchedFolders: [String],
+        enableContacts: Bool,
+        enableCalendarRead: Bool = false,
+        enableClipboardHistory: Bool,
+        enablePrivacyGuard: Bool,
+        enableVoiceDictation: Bool = true,
+        enableAppControl: Bool = true,
+        enableLocalBridge: Bool = false,
+        localBridgePort: UInt16 = 47821,
+        localBridgeToken: String = "",
+        localBrainEndpoint: String?,
+        localBrainModel: String,
+        enabledModules: [NearhandModule],
+        blockedApps: [String],
+        guardTargetApps: [String]
+    ) {
+        self.hotkey = hotkey
+        self.askHotkey = askHotkey
+        self.dictationHotkey = dictationHotkey
+        self.watchedFolders = watchedFolders
+        self.enableContacts = enableContacts
+        self.enableCalendarRead = enableCalendarRead
+        self.enableClipboardHistory = enableClipboardHistory
+        self.enablePrivacyGuard = enablePrivacyGuard
+        self.enableVoiceDictation = enableVoiceDictation
+        self.enableAppControl = enableAppControl
+        self.enableLocalBridge = enableLocalBridge
+        self.localBridgePort = localBridgePort
+        self.localBridgeToken = localBridgeToken.isEmpty
+            ? String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(24)).lowercased()
+            : localBridgeToken
+        self.localBrainEndpoint = localBrainEndpoint
+        self.localBrainModel = localBrainModel
+        self.enabledModules = enabledModules
+        self.blockedApps = blockedApps
+        self.guardTargetApps = guardTargetApps
+    }
+
+    public init(from decoder: Decoder) throws {
+        let defaults = NearhandConfig.default()
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        hotkey = (try? c.decode(HotkeyConfig.self, forKey: .hotkey)) ?? defaults.hotkey
+        askHotkey = (try? c.decode(HotkeyConfig.self, forKey: .askHotkey)) ?? defaults.askHotkey
+        dictationHotkey = (try? c.decode(HotkeyConfig.self, forKey: .dictationHotkey)) ?? defaults.dictationHotkey
+        watchedFolders = (try? c.decode([String].self, forKey: .watchedFolders)) ?? defaults.watchedFolders
+        enableContacts = (try? c.decode(Bool.self, forKey: .enableContacts)) ?? defaults.enableContacts
+        enableCalendarRead = (try? c.decode(Bool.self, forKey: .enableCalendarRead)) ?? defaults.enableCalendarRead
+        enableClipboardHistory = (try? c.decode(Bool.self, forKey: .enableClipboardHistory)) ?? defaults.enableClipboardHistory
+        enablePrivacyGuard = (try? c.decode(Bool.self, forKey: .enablePrivacyGuard)) ?? defaults.enablePrivacyGuard
+        enableVoiceDictation = (try? c.decode(Bool.self, forKey: .enableVoiceDictation)) ?? defaults.enableVoiceDictation
+        enableAppControl = (try? c.decode(Bool.self, forKey: .enableAppControl)) ?? defaults.enableAppControl
+        enableLocalBridge = (try? c.decode(Bool.self, forKey: .enableLocalBridge)) ?? defaults.enableLocalBridge
+        localBridgePort = (try? c.decode(UInt16.self, forKey: .localBridgePort)) ?? defaults.localBridgePort
+        let token = (try? c.decode(String.self, forKey: .localBridgeToken)) ?? ""
+        localBridgeToken = token.isEmpty ? defaults.localBridgeToken : token
+        localBrainEndpoint = try? c.decodeIfPresent(String.self, forKey: .localBrainEndpoint)
+        localBrainModel = (try? c.decode(String.self, forKey: .localBrainModel)) ?? defaults.localBrainModel
+        enabledModules = (try? c.decode([NearhandModule].self, forKey: .enabledModules)) ?? defaults.enabledModules
+        blockedApps = (try? c.decode([String].self, forKey: .blockedApps)) ?? defaults.blockedApps
+        guardTargetApps = (try? c.decode([String].self, forKey: .guardTargetApps)) ?? defaults.guardTargetApps
     }
 
     public static func load(from url: URL = configFileURL) -> NearhandConfig {
@@ -491,6 +602,20 @@ public enum NearhandFileIO {
             _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
         } else {
             try FileManager.default.moveItem(at: tmp, to: url)
+        }
+        chmod(url.path, mode)
+    }
+
+    public static func appendLine(_ line: String, to url: URL, mode: mode_t = 0o600) throws {
+        try ensureDirectory(url.deletingLastPathComponent())
+        let payload = Data((line + "\n").utf8)
+        if FileManager.default.fileExists(atPath: url.path) {
+            let handle = try FileHandle(forWritingTo: url)
+            defer { try? handle.close() }
+            try handle.seekToEnd()
+            try handle.write(contentsOf: payload)
+        } else {
+            try writeAtomically(payload, to: url, mode: mode)
         }
         chmod(url.path, mode)
     }

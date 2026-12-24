@@ -24,13 +24,19 @@ jobs:
       - name: Test
         run: swift test
 
-      - name: Check build script syntax
-        run: bash -n scripts/build-app.sh
+      - name: Check build script & extension syntax
+        run: |
+          bash -n scripts/build-app.sh
+          python3 -c "import json; json.load(open('chrome-extension/manifest.json')); print('manifest OK')"
 
       - name: Build & verify Nearhand.app bundle
         run: ./scripts/build-app.sh
 
-      - name: Smoke-test CLI
+      - name: Smoke-test CLI (Phases 1–4)
         run: |
           ./.build/release/nearhand-cli doctor
           ./.build/release/nearhand-cli guard "test sk-proj-1234567890abcdefghijklmnop"
+          ./.build/release/nearhand-cli dictate-clean "um hello world comma new line thanks period"
+          ./.build/release/nearhand-cli ask "remind me to send invoice tomorrow at 3pm"
+          ./.build/release/nearhand-cli control "tile left"
+          ./.build/release/nearhand-cli control "sudo rm -rf /"

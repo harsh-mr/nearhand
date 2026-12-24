@@ -11,23 +11,53 @@ final class NearhandAppState: ObservableObject {
     @Published var indexedCount: Int = 0
     @Published var isAccessibilityTrusted: Bool = ScreenContextReader.isAccessibilityTrusted
     @Published var isContactsAuthorized: Bool = ContactsSource.isAuthorized
+    @Published var isCalendarAuthorized: Bool = CalendarSource.isFullAccessAuthorized
+    @Published var isSpeechAuthorized: Bool = LocalVoiceDictation.isSpeechAuthorized
+    @Published var isMicAuthorized: Bool = LocalVoiceDictation.isMicrophoneAuthorized
     @Published var lastScanStatus: String = "Ready"
     @Published var guardMessage: String?
     @Published var playgroundResult: String?
 
+    // Phase 2: Voice Dictation
+    @Published var isDictating: Bool = false
+    @Published var liveDictationText: String = ""
+    @Published var voiceStatusMessage: String?
+
+    // Phase 3: Meetings & Forms
+    @Published var isRecordingMeeting: Bool = false
+    @Published var liveMeetingTranscript: String = ""
+    @Published var meetings: [MeetingSession] = []
+    @Published var meetingStatusMessage: String?
+    @Published var activeFormPlan: FormFillPlan?
+    @Published var formStatusMessage: String?
+
+    // Phase 4: App Control
+    @Published var pendingControlPlan: ControlPlan?
+    @Published var controlStatusMessage: String?
+    @Published var auditEntries: [ControlAuditEntry] = []
+
     let store: SQLiteStore
     let vault: PersonalVault
     let ranker: SuggestionRanker
+    let askEngine: AskEngine
     let folderWatcher: FolderWatcher
     let clipboardWatcher: ClipboardWatcher
     let contactsSource = ContactsSource()
+    let calendarSource = CalendarSource()
     let contextReader = ScreenContextReader()
     let inserter = UniversalInserter()
     let biometricGate = BiometricGate()
+    let voiceDictation = LocalVoiceDictation()
+    let meetingRecorder = MeetingRecorder()
+    let meetingStore = MeetingSessionStore()
+    let liveFormFiller = LiveFormFiller()
+    let controlEngine = AppControlEngine()
+    var localBridge: LocalBridgeServer?
 
     var onTriggerSmartPaste: (() -> Void)?
+    var onTriggerAskBar: (() -> Void)?
     var onSimulateContext: ((ScreenContextSnapshot) -> Void)?
-    var onHotkeyChanged: ((HotkeyConfig) -> Void)?
+    var onHotkeysChanged: (() -> Void)?
 
     init() {
         let loadedConfig = NearhandConfig.load()
@@ -36,6 +66,7 @@ final class NearhandAppState: ObservableObject {
         self.store = db
         self.vault = PersonalVault(fileURL: NearhandConfig.defaultVaultURL)
         self.ranker = SuggestionRanker(store: db, vault: vault)
+        self.askEngine = AskEngine(store: db, vault: vault)
         let folders = loadedConfig.watchedFolders.map { URL(fileURLWithPath: $0, isDirectory: true) }
         self.folderWatcher = FolderWatcher(store: db, folders: folders)
         self.clipboardWatcher = ClipboardWatcher(store: db)
@@ -58,13 +89,60 @@ final class NearhandAppState: ObservableObject {
             }
         }
 
+        voiceDictation.onPartialTranscript = { [weak self] text in
+            Task { @MainActor in self?.liveDictationText = text }
+        }
+        voiceDictation.onFinalTranscript = { [weak self] text in
+            Task { @MainActor in
+                self?.isDictating = false
+                self?.liveDictationText = text
+                self?.insertDictatedText(text)
+            }
+        }
+        voiceDictation.onError = { [weak self] msg in
+            Task { @MainActor in
+                self?.isDictating = false
+                self?.voiceStatusMessage = msg
+            }
+        }
+
+        meetingRecorder.onTranscriptUpdated = { [weak self] text in
+            Task { @MainActor in self?.liveMeetingTranscript = text }
+        }
+
         reloadVault()
+        meetings = meetingStore.loadAll()
+        auditEntries = controlEngine.auditLog.recent(limit: 30)
         startWatchers()
+        configureLocalBridge()
     }
 
     func startWatchers() {
         folderWatcher.start()
         clipboardWatcher.start()
+    }
+
+    func configureLocalBridge() {
+        localBridge?.stop()
+        localBridge = nil
+        guard config.enableLocalBridge else { return }
+        let bridge = LocalBridgeServer(
+            store: store,
+            port: config.localBridgePort,
+            authToken: config.localBridgeToken
+        )
+        bridge.onCaptureIndexed = { [weak self] count in
+            Task { @MainActor in
+                self?.indexedCount = self?.store.count() ?? 0
+                self?.lastScanStatus = "Chrome Bridge indexed \(count) local item(s)"
+            }
+        }
+        do {
+            try bridge.start(bindHost: "127.0.0.1")
+            localBridge = bridge
+        } catch {
+            lastScanStatus = error.localizedDescription
+        }
     }
 
     func reloadVault() {
@@ -76,6 +154,9 @@ final class NearhandAppState: ObservableObject {
     func refreshPermissions() {
         isAccessibilityTrusted = ScreenContextReader.isAccessibilityTrusted
         isContactsAuthorized = ContactsSource.isAuthorized
+        isCalendarAuthorized = CalendarSource.isFullAccessAuthorized
+        isSpeechAuthorized = LocalVoiceDictation.isSpeechAuthorized
+        isMicAuthorized = LocalVoiceDictation.isMicrophoneAuthorized
     }
 
     func saveConfig() {
@@ -83,7 +164,8 @@ final class NearhandAppState: ObservableObject {
         clipboardWatcher.isEnabled = config.enableClipboardHistory
         clipboardWatcher.extraBlockedApps = config.blockedApps
         folderWatcher.folders = config.watchedFolders.map { URL(fileURLWithPath: $0, isDirectory: true) }
-        onHotkeyChanged?(config.hotkey)
+        configureLocalBridge()
+        onHotkeysChanged?()
     }
 
     func reindexNow() {
@@ -97,6 +179,8 @@ final class NearhandAppState: ObservableObject {
             }
         }
     }
+
+    // MARK: - Vault & Demo Data
 
     func addVaultEntry(label: String, category: VaultCategory, value: String, filePath: String? = nil, requiresTouchID: Bool) {
         let entry = VaultEntry(
@@ -121,20 +205,10 @@ final class NearhandAppState: ObservableObject {
 
     func seedSampleData() {
         let samples: [VaultEntry] = [
-            VaultEntry(
-                label: "Home Address",
-                category: .address,
-                value: "42 Indiranagar 100ft Rd, Bengaluru, KA 560038",
-                requiresTouchID: true
-            ),
-            VaultEntry(
-                label: "Sample Resume (Demo)",
-                category: .pinnedFile,
-                value: "Harsh_Resume_Demo.pdf",
-                filePath: nil,
-                tags: ["resume", "cv", "document", "demo"],
-                requiresTouchID: false
-            ),
+            VaultEntry(label: "Home Address", category: .address, value: "42 Indiranagar 100ft Rd, Bengaluru, KA 560038", requiresTouchID: true),
+            VaultEntry(label: "Work Email", category: .contact, value: "harsh@example.com", tags: ["email", "contact", "work"], requiresTouchID: false),
+            VaultEntry(label: "Mobile Phone", category: .contact, value: "+91 98765 43210", tags: ["phone", "mobile", "contact"], requiresTouchID: false),
+            VaultEntry(label: "Sample Resume (Demo)", category: .pinnedFile, value: "Harsh_Resume_Demo.pdf", filePath: nil, tags: ["resume", "cv", "document", "demo"], requiresTouchID: false),
         ]
         for entry in samples {
             try? vault.upsert(entry)
@@ -150,7 +224,6 @@ final class NearhandAppState: ObservableObject {
             source: .downloads,
             sourceLabel: "Demo · IndiGo_Ticket.pdf",
             tags: ["flight", "pnr", "indigo", "booking", "travel", "ticket"],
-            requiresTouchID: false,
             extractedFields: ["pnr": "K9P4LM", "airline": "IndiGo"]
         )
         let invoiceItem = MemoryItem(
@@ -162,7 +235,6 @@ final class NearhandAppState: ObservableObject {
             source: .downloads,
             sourceLabel: "Demo · Uber_Airport_Receipt_Demo.pdf",
             tags: ["invoice", "receipt", "uber", "expense", "reimbursement"],
-            requiresTouchID: false,
             extractedFields: ["vendor": "Uber", "amount": "₹485"]
         )
         try? store.upsert(pnrItem, searchableBody: "IndiGo flight PNR K9P4LM booking reference BLR DEL")
@@ -170,7 +242,49 @@ final class NearhandAppState: ObservableObject {
 
         vaultEntries = vault.allEntries()
         indexedCount = store.count()
-        playgroundResult = "Added demo Home Address, IndiGo PNR (K9P4LM), Uber Invoice, and Resume tag."
+        playgroundResult = "Seeded demo Home Address, Email, Phone, IndiGo PNR (K9P4LM), Uber Invoice, and Resume."
+    }
+
+    // MARK: - Phase 2: Voice Dictation & Optional Sources
+
+    func toggleVoiceDictation() {
+        guard config.enableVoiceDictation else {
+            voiceStatusMessage = "Enable Voice Dictation in Sources & Privacy first."
+            return
+        }
+        if isDictating {
+            let final = voiceDictation.stop(emitFinal: false)
+            isDictating = false
+            liveDictationText = final
+            insertDictatedText(final)
+            return
+        }
+        Task { @MainActor in
+            let granted = await LocalVoiceDictation.requestPermissions()
+            refreshPermissions()
+            guard granted else {
+                voiceStatusMessage = VoiceDictationError.permissionDenied.localizedDescription
+                return
+            }
+            do {
+                try voiceDictation.start()
+                isDictating = true
+                voiceStatusMessage = "Listening offline on this Mac… Press \(config.dictationHotkey.displayLabel) again to paste."
+            } catch {
+                voiceStatusMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func insertDictatedText(_ text: String) {
+        guard !text.isEmpty else { return }
+        let context = contextReader.capture(extraBlockedApps: config.blockedApps)
+        guard !context.isBlockedApp && !context.isSecureField else {
+            voiceStatusMessage = "Skipped pasting dictation into protected or password field."
+            return
+        }
+        inserter.insert(.text(text), context: context)
+        voiceStatusMessage = "Inserted: \"\(String(text.prefix(80)))\""
     }
 
     func toggleContacts(_ enabled: Bool) {
@@ -195,6 +309,180 @@ final class NearhandAppState: ObservableObject {
         }
     }
 
+    func toggleCalendarRead(_ enabled: Bool) {
+        config.enableCalendarRead = enabled
+        saveConfig()
+        guard enabled else {
+            try? store.deleteBySource(.calendar)
+            indexedCount = store.count()
+            return
+        }
+        Task { @MainActor in
+            let granted = await calendarSource.requestReadAccess()
+            isCalendarAuthorized = granted
+            if granted {
+                let imported = (try? calendarSource.sync(into: store)) ?? 0
+                indexedCount = store.count()
+                lastScanStatus = "Synced \(imported) Calendar events/PNRs locally"
+            } else {
+                config.enableCalendarRead = false
+                saveConfig()
+            }
+        }
+    }
+
+    // MARK: - Phase 3: Offline Meetings & Multi-Field Forms
+
+    func toggleMeetingRecording(title: String? = nil) {
+        if isRecordingMeeting {
+            let session = meetingRecorder.stopAndCreateSession(title: title)
+            isRecordingMeeting = false
+            try? meetingStore.save(session, indexInto: store)
+            meetings = meetingStore.loadAll()
+            indexedCount = store.count()
+            meetingStatusMessage = "Saved '\(session.title)' with brief."
+            return
+        }
+        Task { @MainActor in
+            let granted = await LocalVoiceDictation.requestPermissions()
+            refreshPermissions()
+            guard granted else {
+                meetingStatusMessage = VoiceDictationError.permissionDenied.localizedDescription
+                return
+            }
+            do {
+                liveMeetingTranscript = ""
+                try meetingRecorder.start()
+                isRecordingMeeting = true
+                meetingStatusMessage = "Recording offline on this Mac…"
+            } catch {
+                meetingStatusMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func generateBriefFromPastedTranscript(title: String, transcript: String) {
+        let cleanedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let brief = MeetingBriefEngine.generate(from: transcript)
+        let session = MeetingSession(
+            title: cleanedTitle.isEmpty ? "Offline Meeting Notes" : cleanedTitle,
+            segments: [MeetingSegment(speaker: "Notes", text: transcript)],
+            brief: brief
+        )
+        try? meetingStore.save(session, indexInto: store)
+        meetings = meetingStore.loadAll()
+        indexedCount = store.count()
+        meetingStatusMessage = "Generated brief: \(brief.decisions.count) decisions, \(brief.actionItems.count) tasks, \(brief.scheduledEvents.count) events."
+    }
+
+    func exportMeetingReminders(session: MeetingSession) {
+        guard let brief = session.brief else { return }
+        Task { @MainActor in
+            do {
+                let count = try await MeetingExporter.exportReminders(session: session, items: brief.actionItems)
+                meetingStatusMessage = count == 0 ? "Nothing new to add to Reminders." : "Added \(count) task(s) to Apple Reminders."
+            } catch {
+                meetingStatusMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func exportMeetingEvents(session: MeetingSession) {
+        guard let brief = session.brief else { return }
+        Task { @MainActor in
+            do {
+                let count = try await MeetingExporter.exportCalendarEvents(session: session, events: brief.scheduledEvents)
+                meetingStatusMessage = count == 0 ? "No new dated events to add." : "Added \(count) event(s) to Apple Calendar."
+            } catch {
+                meetingStatusMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func inspectActiveForm() {
+        if let plan = liveFormFiller.inspectFrontmostForm(ranker: ranker), !plan.matches.isEmpty {
+            activeFormPlan = plan
+            formStatusMessage = "Found \(plan.matches.count) fillable field(s) in \(plan.appName) (skipped \(plan.skippedSecureCount) secure). Review before filling."
+        } else {
+            activeFormPlan = nil
+            formStatusMessage = "No matching non-password fields detected in the active window."
+        }
+    }
+
+    func buildDemoFormPlan() {
+        let demoFields = [
+            DiscoveredFormField(label: "Home Address", placeholder: "Enter shipping address"),
+            DiscoveredFormField(label: "Email Address", placeholder: "you@example.com"),
+            DiscoveredFormField(label: "Mobile Phone", placeholder: "+91 ..."),
+            DiscoveredFormField(label: "Password", placeholder: "Secret", role: "AXSecureTextField", isSecure: true),
+        ]
+        activeFormPlan = FormPlanBuilder.buildPlan(
+            appName: "Demo Checkout Form",
+            bundleID: "com.apple.Safari",
+            windowTitle: "Checkout & Delivery Details",
+            fields: demoFields,
+            ranker: ranker
+        )
+        formStatusMessage = "Preview ready — Nearhand skipped the Password field and will never click Submit."
+    }
+
+    func executeActiveFormPlan() {
+        guard let plan = activeFormPlan else { return }
+        Task { @MainActor in
+            if plan.requiresTouchID {
+                let ok = await biometricGate.authenticate(reason: "Unlock Vault entries to fill \(plan.appName)")
+                guard ok else {
+                    formStatusMessage = "Touch ID cancelled."
+                    return
+                }
+            }
+            let filled = liveFormFiller.executeApprovedPlan(plan, ranker: ranker)
+            formStatusMessage = filled > 0
+                ? "Filled \(filled) field(s). Review and click Submit yourself."
+                : "Demo/offline plan verified (\(plan.matches.filter(\.isEnabled).count) field(s) matched; no live AX target)."
+        }
+    }
+
+    // MARK: - Phase 4: Safe App Control
+
+    func runControlCommand(_ raw: String, confirmed: Bool = false) {
+        guard config.enableAppControl else {
+            controlStatusMessage = "Enable Approved App Control in Sources & Privacy first."
+            return
+        }
+        let context = contextReader.capture(extraBlockedApps: config.blockedApps)
+        let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
+        let menus = controlEngine.menuScanner.listCommands(pid: frontPID)
+        let plan = controlEngine.plan(
+            request: raw,
+            targetBundleID: context.bundleID,
+            isSecureField: context.isSecureField,
+            extraBlockedApps: config.blockedApps,
+            availableMenus: menus
+        )
+        switch plan.safety {
+        case .confirm where !confirmed:
+            pendingControlPlan = plan
+            controlStatusMessage = "Approval needed: \(plan.action.summary)"
+        default:
+            pendingControlPlan = nil
+            controlStatusMessage = controlEngine.execute(plan, userConfirmed: confirmed)
+            auditEntries = controlEngine.auditLog.recent(limit: 30)
+        }
+    }
+
+    func approvePendingControlPlan() {
+        guard let plan = pendingControlPlan else { return }
+        pendingControlPlan = nil
+        controlStatusMessage = controlEngine.execute(plan, userConfirmed: true)
+        auditEntries = controlEngine.auditLog.recent(limit: 30)
+    }
+
+    func cancelPendingControlPlan() {
+        pendingControlPlan = nil
+        controlStatusMessage = "Action cancelled."
+    }
+
     private func checkCopiedTextForLeaks(text: String, bundleID: String) {
         guard config.enablePrivacyGuard else { return }
         let findings = SecretLeakGuard.scan(text, customSecrets: vault.sensitiveValuesForLeakGuard())
@@ -213,6 +501,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var state: NearhandAppState!
     private var hotkeyMonitor: GlobalHotkeyMonitor?
     private var overlayController: SuggestionOverlayController!
+    private var askBarController: AskBarController!
     private var cancellables = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -225,15 +514,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func setup() {
         state = NearhandAppState()
         overlayController = SuggestionOverlayController()
+        askBarController = AskBarController()
 
         state.onTriggerSmartPaste = { [weak self] in
             self?.triggerSmartPaste()
         }
+        state.onTriggerAskBar = { [weak self] in
+            self?.triggerAskBar()
+        }
         state.onSimulateContext = { [weak self] context in
             self?.presentSuggestions(for: context, dryRun: true)
         }
-        state.onHotkeyChanged = { [weak self] newHotkey in
-            self?.hotkeyMonitor?.updateConfig(newHotkey)
+        state.onHotkeysChanged = { [weak self] in
+            self?.refreshHotkeys()
         }
 
         setupMenuBar()
@@ -244,18 +537,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func setupMenuBar() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.image = NSImage(systemSymbolName: "sparkle.magnifyingglass", accessibilityDescription: "Nearhand")
-        item.button?.toolTip = "Nearhand — Local Smart Paste"
+        item.button?.toolTip = "Nearhand — Local Mac Assistant"
         self.statusItem = item
         rebuildMenu()
 
-        state.$indexedCount
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.rebuildMenu() }
-            .store(in: &cancellables)
-        state.$isAccessibilityTrusted
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.rebuildMenu() }
-            .store(in: &cancellables)
+        state.$indexedCount.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.rebuildMenu() }.store(in: &cancellables)
+        state.$isAccessibilityTrusted.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.rebuildMenu() }.store(in: &cancellables)
+        state.$isDictating.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.rebuildMenu() }.store(in: &cancellables)
+        state.$isRecordingMeeting.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.rebuildMenu() }.store(in: &cancellables)
     }
 
     @MainActor
@@ -263,30 +552,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let statusItem else { return }
         let menu = NSMenu()
 
-        let smartPaste = NSMenuItem(
-            title: "Smart Paste Now (\(state.config.hotkey.displayLabel))",
-            action: #selector(handleSmartPasteClick),
-            keyEquivalent: ""
+        addMenuItem(menu, title: "Smart Paste (\(state.config.hotkey.displayLabel))", action: #selector(handleSmartPasteClick))
+        addMenuItem(menu, title: "Ask Your Mac (\(state.config.askHotkey.displayLabel))", action: #selector(handleAskBarClick))
+        addMenuItem(
+            menu,
+            title: state.isDictating ? "Stop Voice Dictation (\(state.config.dictationHotkey.displayLabel))" : "Voice Dictation (\(state.config.dictationHotkey.displayLabel))",
+            action: #selector(handleDictationClick)
         )
-        smartPaste.target = self
-        menu.addItem(smartPaste)
-
-        let openItem = NSMenuItem(
-            title: "Open Nearhand (Vault & Playground)…",
-            action: #selector(handleOpenMainWindow),
-            keyEquivalent: ","
+        menu.addItem(.separator())
+        addMenuItem(
+            menu,
+            title: state.isRecordingMeeting ? "Stop Meeting & Write Brief" : "Start Offline Meeting Notes",
+            action: #selector(handleMeetingClick)
         )
-        openItem.target = self
-        menu.addItem(openItem)
-
-        let reindexItem = NSMenuItem(
-            title: "Re-index Watched Folders",
-            action: #selector(handleReindex),
-            keyEquivalent: ""
-        )
-        reindexItem.target = self
-        menu.addItem(reindexItem)
-
+        addMenuItem(menu, title: "Inspect & Fill Active Form", action: #selector(handleFormInspectClick))
+        menu.addItem(.separator())
+        addMenuItem(menu, title: "Open Nearhand…", action: #selector(handleOpenMainWindow), key: ",")
+        addMenuItem(menu, title: "Re-index Watched Folders", action: #selector(handleReindex))
         menu.addItem(.separator())
 
         let statusText = state.isAccessibilityTrusted
@@ -297,39 +579,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menu.addItem(infoItem)
 
         menu.addItem(.separator())
-
-        let quitItem = NSMenuItem(title: "Quit Nearhand", action: #selector(handleQuit), keyEquivalent: "q")
-        quitItem.target = self
-        menu.addItem(quitItem)
+        addMenuItem(menu, title: "Quit Nearhand", action: #selector(handleQuit), key: "q")
 
         statusItem.menu = menu
     }
 
+    private func addMenuItem(_ menu: NSMenu, title: String, action: Selector, key: String = "") {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        item.target = self
+        menu.addItem(item)
+    }
+
+    @MainActor
+    private func buildHotkeyBindings() -> [HotkeyBinding] {
+        [
+            HotkeyBinding(id: "smartPaste", config: state.config.hotkey) { [weak self] in
+                Task { @MainActor in self?.triggerSmartPaste() }
+            },
+            HotkeyBinding(id: "askBar", config: state.config.askHotkey) { [weak self] in
+                Task { @MainActor in self?.triggerAskBar() }
+            },
+            HotkeyBinding(id: "dictation", config: state.config.dictationHotkey) { [weak self] in
+                Task { @MainActor in self?.state.toggleVoiceDictation() }
+            },
+        ]
+    }
+
     @MainActor
     private func startHotkeyMonitor() {
-        hotkeyMonitor = GlobalHotkeyMonitor(config: state.config.hotkey) { [weak self] in
-            Task { @MainActor in
-                self?.triggerSmartPaste()
-            }
-        }
+        hotkeyMonitor = GlobalHotkeyMonitor(bindings: buildHotkeyBindings())
         _ = hotkeyMonitor?.start()
     }
 
-    @objc private func handleSmartPasteClick() {
-        Task { @MainActor in triggerSmartPaste() }
+    @MainActor
+    private func refreshHotkeys() {
+        hotkeyMonitor?.setBindings(buildHotkeyBindings())
     }
 
-    @objc private func handleOpenMainWindow() {
-        Task { @MainActor in showMainWindow() }
+    @objc private func handleSmartPasteClick() { Task { @MainActor in triggerSmartPaste() } }
+    @objc private func handleAskBarClick() { Task { @MainActor in triggerAskBar() } }
+    @objc private func handleDictationClick() { Task { @MainActor in state.toggleVoiceDictation() } }
+    @objc private func handleMeetingClick() { Task { @MainActor in state.toggleMeetingRecording() } }
+    @objc private func handleFormInspectClick() {
+        Task { @MainActor in
+            state.inspectActiveForm()
+            showMainWindow()
+        }
     }
-
-    @objc private func handleReindex() {
-        Task { @MainActor in state.reindexNow() }
-    }
-
-    @objc private func handleQuit() {
-        NSApp.terminate(nil)
-    }
+    @objc private func handleOpenMainWindow() { Task { @MainActor in showMainWindow() } }
+    @objc private func handleReindex() { Task { @MainActor in state.reindexNow() } }
+    @objc private func handleQuit() { NSApp.terminate(nil) }
 
     @MainActor
     private func showMainWindow() {
@@ -343,12 +642,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let view = MainWindowView(state: state)
         let hosting = NSHostingView(rootView: view)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 760, height: 560),
+            contentRect: NSRect(x: 0, y: 0, width: 820, height: 600),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
-        window.title = "Nearhand — Local Mac Assistant"
+        window.title = "Nearhand — All-in-One Local Mac Assistant"
         window.contentView = hosting
         window.center()
         window.delegate = self
@@ -363,6 +662,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         if (notification.object as? NSWindow) === mainWindow {
             NSApp.setActivationPolicy(.accessory)
+        }
+    }
+
+    @MainActor
+    private func triggerAskBar() {
+        askBarController.toggle(engine: state.askEngine) { [weak self] result in
+            self?.handleAskSelection(result)
+        }
+    }
+
+    @MainActor
+    private func handleAskSelection(_ result: AskResult) {
+        switch result.kind {
+        case .memoryItem(let item):
+            let payload: InsertPayload = item.filePath.map { .fileURL(URL(fileURLWithPath: $0)) } ?? .text(item.value)
+            let suggestion = Suggestion(
+                item: item,
+                displayTitle: item.title,
+                displayValue: item.value,
+                insertPayload: payload,
+                reason: item.sourceLabel,
+                score: 100,
+                requiresTouchID: item.requiresTouchID
+            )
+            let context = state.contextReader.capture(extraBlockedApps: state.config.blockedApps)
+            handleSuggestionAccepted(suggestion, context: context, dryRun: false)
+
+        case .action(let action):
+            switch action {
+            case .fillActiveForm:
+                state.inspectActiveForm()
+                showMainWindow()
+            case .startMeetingNotes, .stopMeetingNotes:
+                state.toggleMeetingRecording()
+            case .createReminder(let title, let when):
+                Task { @MainActor in
+                    do {
+                        try await MeetingExporter.createQuickReminder(title: title, whenPhrase: when)
+                        state.playgroundResult = "Added to Apple Reminders: \(title)"
+                    } catch {
+                        state.playgroundResult = error.localizedDescription
+                    }
+                }
+            case .runAppControl(let cmd):
+                state.runControlCommand(cmd)
+                if state.pendingControlPlan != nil {
+                    showMainWindow()
+                }
+            case .scanClipboardForLeaks:
+                let text = NSPasteboard.general.string(forType: .string) ?? ""
+                let findings = SecretLeakGuard.scan(text, customSecrets: state.vault.sensitiveValuesForLeakGuard())
+                state.guardMessage = findings.isEmpty
+                    ? "Clipboard looks clean."
+                    : "Found \(findings.count) secret(s): \(findings.map(\.label).joined(separator: ", "))"
+                showMainWindow()
+            case .reindexFolders:
+                state.reindexNow()
+            }
         }
     }
 
