@@ -18,6 +18,6 @@ cp -R "$APP" "$STAGE/Nearhand.app"
 ln -s /Applications "$STAGE/Applications"
 
 rm -f "$DMG"
-echo "Creating drag-and-drop installer DMG at $DMG…"
+echo "Creating drag-and-drop installer DMG at ${DMG}..."
 hdiutil create -volname "Nearhand" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
 echo "Built installer DMG: $DMG"

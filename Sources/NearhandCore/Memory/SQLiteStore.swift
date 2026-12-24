@@ -232,7 +232,7 @@ public final class SQLiteStore: @unchecked Sendable {
                     defer { sqlite3_finalize(vecStmt) }
                     bindText(vecStmt, index: 1, value: item.id)
                     sqlite3_bind_int(vecStmt, 2, Int32(vector.count))
-                    blob.withUnsafeBytes { raw in
+                    _ = blob.withUnsafeBytes { raw in
                         sqlite3_bind_blob(vecStmt, 3, raw.baseAddress, Int32(raw.count), SQLITE_TRANSIENT)
                     }
                     guard sqlite3_step(vecStmt) == SQLITE_DONE else {
@@ -444,7 +444,7 @@ public final class SQLiteStore: @unchecked Sendable {
         }
 
         if let queryVec = embedder.embed(trimmed) {
-            let candidates = try lock.withLock { () -> [(String, [Float])] in
+            let candidates = lock.withLock { () -> [(String, [Float])] in
                 var sql = "SELECT e.id, e.vector FROM item_embeddings e JOIN items i ON i.id = e.id"
                 if let kinds, !kinds.isEmpty {
                     let placeholders = Array(repeating: "?", count: kinds.count).joined(separator: ", ")
