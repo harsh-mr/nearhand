@@ -639,6 +639,113 @@ final class NearhandAppState: ObservableObject {
         auditEntries = controlEngine.auditLog.recent(limit: 30)
     }
 
+    // MARK: - Phase 6: Computer Use & Local Agent Ecosystem
+
+    func setActingPolicy(_ policy: ComputerUseActingPolicy) {
+        actingPolicy = policy
+        try? preferencesStore.setActingPolicy(policy)
+        ecosystemStatusMessage = "Computer Use policy set to: \(policy.title)"
+    }
+
+    func inspectActiveUITree() {
+        let state = uiWalker.captureFrontmost(extraBlockedApps: config.blockedApps)
+        lastUITreePreview = state.compactDescription(maxElements: 40)
+        ecosystemStatusMessage = state.isBlockedApp
+            ? "Blocked protected app (\(state.bundleID))."
+            : "Captured \(state.elements.count) UI elements from \(state.appName)."
+    }
+
+    func runSkill(_ skill: NearhandSkill) {
+        ecosystemStatusMessage = "Running skill '\(skill.name)'…"
+        runAgentGoal(skill.triggerPhrase)
+    }
+
+    func addCustomSkill(name: String, trigger: String, tool: String, queryArg: String) {
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanTrigger = trigger.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty, !cleanTrigger.isEmpty else { return }
+        var args: [String: String] = [:]
+        if tool == "search_memory" && !queryArg.isEmpty { args["query"] = queryArg }
+        if tool == "run_app_action" && !queryArg.isEmpty { args["command"] = queryArg }
+        let skill = NearhandSkill(
+            name: cleanName,
+            summary: "Custom workflow calling \(tool)",
+            category: "Custom",
+            triggerPhrase: cleanTrigger,
+            steps: [SkillStep(tool: tool, arguments: args, note: cleanName)],
+            isBuiltIn: false
+        )
+        try? skillStore.save(skill)
+        skills = skillStore.allSkills()
+        ecosystemStatusMessage = "Saved custom skill '\(cleanName)'."
+    }
+
+    func previewOrganizeDownloads() {
+        let path = config.watchedFolders.first ?? (NSHomeDirectory() + "/Downloads")
+        let folder = URL(fileURLWithPath: path, isDirectory: true)
+        let proposals = fileOrganizer.previewOrganize(folder: folder)
+        pendingOrganizeProposals = proposals
+        ecosystemStatusMessage = proposals.isEmpty
+            ? "No loose files to sort in \(folder.lastPathComponent)."
+            : "Preview ready: \(proposals.count) file(s) can be sorted into folders."
+    }
+
+    func applyOrganizeProposals() {
+        guard !pendingOrganizeProposals.isEmpty else { return }
+        do {
+            let moved = try fileOrganizer.applyProposals(pendingOrganizeProposals, approved: true, auditLog: controlEngine.auditLog)
+            pendingOrganizeProposals = []
+            auditEntries = controlEngine.auditLog.recent(limit: 30)
+            ecosystemStatusMessage = "Moved \(moved.count) file(s) safely. Tap Undo to restore."
+        } catch {
+            ecosystemStatusMessage = error.localizedDescription
+        }
+    }
+
+    func undoLastOrganize() {
+        let count = fileOrganizer.undoLastBatch(auditLog: controlEngine.auditLog)
+        auditEntries = controlEngine.auditLog.recent(limit: 30)
+        ecosystemStatusMessage = count > 0 ? "Restored \(count) file(s)." : "Nothing to undo."
+    }
+
+    func addMCPServer(name: String, command: String, argsText: String) {
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanCmd = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty, !cleanCmd.isEmpty else { return }
+        let parsedArgs = argsText.split(separator: " ").map(String.init)
+        var list = mcpClientConfigStore.load()
+        list.append(MCPServerConfig(name: cleanName, command: cleanCmd, arguments: parsedArgs, isEnabled: true))
+        try? mcpClientConfigStore.save(list)
+        mcpServers = list
+        ecosystemStatusMessage = "Added local MCP server '\(cleanName)'."
+    }
+
+    func removeMCPServer(id: String) {
+        var list = mcpClientConfigStore.load()
+        list.removeAll { $0.id == id }
+        try? mcpClientConfigStore.save(list)
+        mcpServers = list
+    }
+
+    func handleProactiveSuggestion(_ suggestion: ProactiveSuggestion) {
+        proactiveSuggestions.removeAll { $0.id == suggestion.id }
+        if suggestion.goal == "start_meeting_notes" {
+            toggleMeetingRecording()
+        } else {
+            runAgentGoal(suggestion.goal)
+        }
+    }
+
+    func dismissProactiveSuggestion(id: String) {
+        proactiveSuggestions.removeAll { $0.id == id }
+    }
+
+    private func handleAppActivated(bundleID: String, appName: String) {
+        let hits = triggerEngine.evaluateAppActivated(bundleID: bundleID, appName: appName)
+        guard !hits.isEmpty else { return }
+        proactiveSuggestions = Array((hits + proactiveSuggestions).prefix(5))
+    }
+
     private func checkCopiedTextForLeaks(text: String, bundleID: String) {
         guard config.enablePrivacyGuard else { return }
         let findings = SecretLeakGuard.scan(text, customSecrets: vault.sensitiveValuesForLeakGuard())
