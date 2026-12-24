@@ -22,6 +22,10 @@ public final class GlobalHotkeyMonitor: @unchecked Sendable {
     private let lock = NSLock()
     private var bindings: [HotkeyBinding]
 
+    public var isRunning: Bool {
+        eventTap != nil
+    }
+
     public init(config: HotkeyConfig, onTrigger: @escaping @Sendable () -> Void) {
         self.bindings = [HotkeyBinding(id: "primary", config: config, onTrigger: onTrigger)]
     }

@@ -48,7 +48,7 @@ cd nearhand
 open dist/Nearhand.app
 ```
 
-Grant **Accessibility** when prompted. Microphone, Speech, System Audio, Screen Recording, Contacts, Calendar, and Reminders are all opt-in.
+Grant **Accessibility** when prompted (Nearhand opens straight to a 3-step Quick Setup screen with a live test box, and activates shortcuts automatically as soon as access is turned on). Microphone, Speech, System Audio, Screen Recording, Contacts, Calendar, and Reminders are all opt-in.
 
 ## Connect Claude Code / Cursor (MCP Server)
 

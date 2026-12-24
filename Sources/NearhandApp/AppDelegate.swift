@@ -4,8 +4,41 @@ import Foundation
 import NearhandCore
 import SwiftUI
 
+enum SidebarSection: String, CaseIterable, Identifiable {
+    case home
+    case myInfo
+    case meetings
+    case automations
+    case settings
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .home: return "Home"
+        case .myInfo: return "My Info"
+        case .meetings: return "Meetings & Voice"
+        case .automations: return "Automations"
+        case .settings: return "Settings"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .home: return "house.fill"
+        case .myInfo: return "person.text.rectangle.fill"
+        case .meetings: return "waveform.and.mic"
+        case .automations: return "bolt.fill"
+        case .settings: return "gearshape.fill"
+        }
+    }
+}
+
 @MainActor
 final class NearhandAppState: ObservableObject {
+    @Published var selectedSection: SidebarSection = .home
+    @Published var hotkeysActive: Bool = false
+    @Published var sandboxText: String = ""
     @Published var config: NearhandConfig
     @Published var vaultEntries: [VaultEntry] = []
     @Published var indexedCount: Int = 0
@@ -655,8 +688,31 @@ final class NearhandAppState: ObservableObject {
             : "Captured \(state.elements.count) UI elements from \(state.appName)."
     }
 
+    func quickAddEssentials(address: String, email: String, phone: String) {
+        let trimmedAddress = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedPhone = phone.trimmingCharacters(in: .whitespacesAndNewlines)
+        var saved: [String] = []
+        if !trimmedAddress.isEmpty {
+            addVaultEntry(label: "Home Address", category: .address, value: trimmedAddress, requiresTouchID: true)
+            saved.append("Home Address")
+        }
+        if !trimmedEmail.isEmpty {
+            addVaultEntry(label: "Email Address", category: .contact, value: trimmedEmail, requiresTouchID: false)
+            saved.append("Email")
+        }
+        if !trimmedPhone.isEmpty {
+            addVaultEntry(label: "Phone Number", category: .contact, value: trimmedPhone, requiresTouchID: false)
+            saved.append("Phone")
+        }
+        if !saved.isEmpty {
+            playgroundResult = "Saved securely on your Mac: \(saved.joined(separator: ", "))."
+        }
+    }
+
     func runSkill(_ skill: NearhandSkill) {
-        ecosystemStatusMessage = "Running skill '\(skill.name)'…"
+        selectedSection = .home
+        ecosystemStatusMessage = "Running '\(skill.name)'…"
         runAgentGoal(skill.triggerPhrase)
     }
 
@@ -730,8 +786,10 @@ final class NearhandAppState: ObservableObject {
     func handleProactiveSuggestion(_ suggestion: ProactiveSuggestion) {
         proactiveSuggestions.removeAll { $0.id == suggestion.id }
         if suggestion.goal == "start_meeting_notes" {
+            selectedSection = .meetings
             toggleMeetingRecording()
         } else {
+            selectedSection = .home
             runAgentGoal(suggestion.goal)
         }
     }
@@ -765,6 +823,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var hotkeyMonitor: GlobalHotkeyMonitor?
     private var overlayController: SuggestionOverlayController!
     private var askBarController: AskBarController!
+    private var accessibilityPollTimer: Timer?
     private var cancellables = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -773,7 +832,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        Task { @MainActor in
+            self.showMainWindow()
+        }
+        return true
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        accessibilityPollTimer?.invalidate()
+        accessibilityPollTimer = nil
         WebAccessibilityWaker.shared.restoreAll()
     }
 
@@ -798,18 +866,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         setupMenuBar()
         startHotkeyMonitor()
+        startAccessibilityWatcher()
+        showMainWindow()
+    }
+
+    @MainActor
+    private func startAccessibilityWatcher() {
+        accessibilityPollTimer?.invalidate()
+        accessibilityPollTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                let trusted = ScreenContextReader.isAccessibilityTrusted
+                if self.state.isAccessibilityTrusted != trusted {
+                    self.state.isAccessibilityTrusted = trusted
+                }
+                if trusted && self.hotkeyMonitor?.isRunning != true {
+                    self.startHotkeyMonitor()
+                    self.rebuildMenu()
+                }
+            }
+        }
     }
 
     @MainActor
     private func setupMenuBar() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.image = NSImage(systemSymbolName: "sparkle.magnifyingglass", accessibilityDescription: "Nearhand")
-        item.button?.toolTip = "Nearhand — Local Mac Assistant"
+        item.button?.toolTip = "Nearhand — Your Mac Assistant"
         self.statusItem = item
         rebuildMenu()
 
         state.$indexedCount.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.rebuildMenu() }.store(in: &cancellables)
         state.$isAccessibilityTrusted.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.rebuildMenu() }.store(in: &cancellables)
+        state.$hotkeysActive.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.rebuildMenu() }.store(in: &cancellables)
         state.$isDictating.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.rebuildMenu() }.store(in: &cancellables)
         state.$isRecordingMeeting.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.rebuildMenu() }.store(in: &cancellables)
     }
@@ -819,28 +908,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let statusItem else { return }
         let menu = NSMenu()
 
-        addMenuItem(menu, title: "Smart Paste (\(state.config.hotkey.displayLabel))", action: #selector(handleSmartPasteClick))
-        addMenuItem(menu, title: "Ask Your Mac (\(state.config.askHotkey.displayLabel))", action: #selector(handleAskBarClick))
+        addMenuItem(menu, title: "Open Nearhand", action: #selector(handleOpenMainWindow), key: ",")
+        menu.addItem(.separator())
+        addMenuItem(menu, title: "Paste Without Copying (\(state.config.hotkey.displayLabel))", action: #selector(handleSmartPasteClick))
+        addMenuItem(menu, title: "Quick Command Bar (\(state.config.askHotkey.displayLabel))", action: #selector(handleAskBarClick))
         addMenuItem(
             menu,
-            title: state.isDictating ? "Stop Voice Dictation (\(state.config.dictationHotkey.displayLabel))" : "Voice Dictation (\(state.config.dictationHotkey.displayLabel))",
+            title: state.isDictating ? "Stop Voice Typing (\(state.config.dictationHotkey.displayLabel))" : "Voice Typing (\(state.config.dictationHotkey.displayLabel))",
             action: #selector(handleDictationClick)
         )
         menu.addItem(.separator())
         addMenuItem(
             menu,
-            title: state.isRecordingMeeting ? "Stop Meeting & Write Brief" : "Start Offline Meeting Notes",
+            title: state.isRecordingMeeting ? "Stop & Summarize Meeting" : "Record Meeting Notes",
             action: #selector(handleMeetingClick)
         )
-        addMenuItem(menu, title: "Inspect & Fill Active Form", action: #selector(handleFormInspectClick))
-        menu.addItem(.separator())
-        addMenuItem(menu, title: "Open Nearhand…", action: #selector(handleOpenMainWindow), key: ",")
-        addMenuItem(menu, title: "Re-index Watched Folders", action: #selector(handleReindex))
+        addMenuItem(menu, title: "Fill Active Form", action: #selector(handleFormInspectClick))
         menu.addItem(.separator())
 
-        let statusText = state.isAccessibilityTrusted
-            ? "\(state.indexedCount) local items indexed · Ready"
-            : "\(state.indexedCount) items · Enable Accessibility"
+        let statusText: String
+        if !state.isAccessibilityTrusted {
+            statusText = "Setup needed — Turn on Mac Access"
+        } else if !state.hotkeysActive {
+            statusText = "Shortcuts starting…"
+        } else {
+            statusText = "Ready · \(state.indexedCount) items saved"
+        }
         let infoItem = NSMenuItem(title: statusText, action: nil, keyEquivalent: "")
         infoItem.isEnabled = false
         menu.addItem(infoItem)
@@ -875,20 +968,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @MainActor
     private func startHotkeyMonitor() {
         hotkeyMonitor = GlobalHotkeyMonitor(bindings: buildHotkeyBindings())
-        _ = hotkeyMonitor?.start()
+        state.hotkeysActive = hotkeyMonitor?.start() ?? false
     }
 
     @MainActor
     private func refreshHotkeys() {
         hotkeyMonitor?.setBindings(buildHotkeyBindings())
+        if hotkeyMonitor?.isRunning != true && ScreenContextReader.isAccessibilityTrusted {
+            startHotkeyMonitor()
+        }
     }
 
     @objc private func handleSmartPasteClick() { Task { @MainActor in triggerSmartPaste() } }
     @objc private func handleAskBarClick() { Task { @MainActor in triggerAskBar() } }
     @objc private func handleDictationClick() { Task { @MainActor in state.toggleVoiceDictation() } }
-    @objc private func handleMeetingClick() { Task { @MainActor in state.toggleMeetingRecording() } }
+    @objc private func handleMeetingClick() {
+        Task { @MainActor in
+            state.selectedSection = .meetings
+            state.toggleMeetingRecording()
+            showMainWindow()
+        }
+    }
     @objc private func handleFormInspectClick() {
         Task { @MainActor in
+            state.selectedSection = .automations
             state.inspectActiveForm()
             showMainWindow()
         }
@@ -909,12 +1012,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let view = MainWindowView(state: state)
         let hosting = NSHostingView(rootView: view)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 820, height: 600),
+            contentRect: NSRect(x: 0, y: 0, width: 920, height: 640),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
-        window.title = "Nearhand — All-in-One Local Mac Assistant"
+        window.title = "Nearhand"
+        window.minSize = NSSize(width: 820, height: 560)
         window.contentView = hosting
         window.center()
         window.delegate = self
@@ -934,9 +1038,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @MainActor
     private func triggerAskBar() {
-        askBarController.toggle(engine: state.askEngine) { [weak self] result in
-            self?.handleAskSelection(result)
-        }
+        askBarController.toggle(
+            engine: state.askEngine,
+            onSelectResult: { [weak self] result in
+                self?.handleAskSelection(result)
+            },
+            onRunAgentGoal: { [weak self] goal in
+                guard let self else { return }
+                self.state.selectedSection = .home
+                self.state.runAgentGoal(goal)
+                self.showMainWindow()
+            }
+        )
     }
 
     @MainActor
@@ -1070,8 +1183,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if dryRun {
                 switch payload {
                 case .text(let text):
-                    state.playgroundResult = "Inserted preview: \"\(text)\""
+                    state.sandboxText = text
+                    state.playgroundResult = "Pasted into the test box: \"\(text)\""
                 case .fileURL(let url):
+                    state.sandboxText = url.lastPathComponent
                     state.playgroundResult = "Would attach file: \(url.lastPathComponent)"
                 }
             } else {
