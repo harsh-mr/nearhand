@@ -9,11 +9,15 @@ public final class NearhandMCPServer: @unchecked Sendable {
     public let vault: PersonalVault
     public let meetingStore: MeetingSessionStore
     public let controlEngine: AppControlEngine
+    public let uiWalker: UITreeWalker
+    public let skillStore: SkillStore
     public let config: NearhandConfig
     public let allowActions: Bool
 
     // Optional hooks for headless unit tests.
     public var screenReader: (() -> ScreenContextSnapshot)?
+    public var uiTreeReader: (() -> ScreenUIState)?
+    public var underMouseReader: (() -> UIElementNode?)?
     public var menuLister: (() -> [ClosedMenuCommand])?
     public var vaultSecretsProvider: (() -> [String])?
     public var controlExecutor: ((ControlPlan, Bool) -> String)?
@@ -23,6 +27,8 @@ public final class NearhandMCPServer: @unchecked Sendable {
         vault: PersonalVault,
         meetingStore: MeetingSessionStore = MeetingSessionStore(),
         controlEngine: AppControlEngine = AppControlEngine(),
+        uiWalker: UITreeWalker = UITreeWalker(),
+        skillStore: SkillStore = SkillStore(),
         config: NearhandConfig = NearhandConfig.load(),
         allowActions: Bool = false
     ) {
@@ -30,6 +36,8 @@ public final class NearhandMCPServer: @unchecked Sendable {
         self.vault = vault
         self.meetingStore = meetingStore
         self.controlEngine = controlEngine
+        self.uiWalker = uiWalker
+        self.skillStore = skillStore
         self.config = config
         self.allowActions = allowActions
     }
@@ -67,7 +75,7 @@ public final class NearhandMCPServer: @unchecked Sendable {
                 "capabilities": ["tools": [:] as [String: Any]],
                 "serverInfo": [
                     "name": "nearhand-mcp",
-                    "version": "0.3.0",
+                    "version": "0.4.0",
                 ],
             ]
             return encodeResult(id: id ?? NSNull(), result: result)
@@ -113,6 +121,30 @@ public final class NearhandMCPServer: @unchecked Sendable {
             [
                 "name": "nearhand_read_screen",
                 "description": "Reads minimal active app and window context via Accessibility. Hard-blocks password managers and password fields.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [:] as [String: Any],
+                ],
+            ],
+            [
+                "name": "nearhand_inspect_ui_tree",
+                "description": "Reads all visible clickable UI elements and coordinates in the frontmost window (wakes Chromium/Electron pages). Blocks password managers.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [:] as [String: Any],
+                ],
+            ],
+            [
+                "name": "nearhand_describe_under_mouse",
+                "description": "Identifies the exact button, icon, or control under the mouse cursor without taking a screenshot.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [:] as [String: Any],
+                ],
+            ],
+            [
+                "name": "nearhand_list_skills",
+                "description": "Lists Nearhand's built-in and custom local workflow skills.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [:] as [String: Any],
@@ -197,6 +229,33 @@ public final class NearhandMCPServer: @unchecked Sendable {
             }
             if !snapshot.surroundingTexts.isEmpty {
                 lines.append("Nearby: " + snapshot.surroundingTexts.prefix(8).joined(separator: " | "))
+            }
+            return (lines.joined(separator: "\n"), false)
+
+        case "nearhand_inspect_ui_tree":
+            let state = uiTreeReader?() ?? uiWalker.captureFrontmost(extraBlockedApps: config.blockedApps)
+            if state.isBlockedApp
+                || PrivacyPolicy.isBlockedApp(state.bundleID, extraBlocked: config.blockedApps)
+                || state.isSecureFocused
+            {
+                return ("[BLOCKED_PROTECTED_CONTEXT]", true)
+            }
+            return (state.compactDescription(maxElements: 50), false)
+
+        case "nearhand_describe_under_mouse":
+            let node = underMouseReader?() ?? uiWalker.elementUnderMouse(extraBlockedApps: config.blockedApps)
+            guard let node else {
+                return ("No readable control under cursor (or app is blocked).", true)
+            }
+            if node.isSecure {
+                return ("[BLOCKED_PROTECTED_CONTEXT]", true)
+            }
+            let helpNote = node.help.isEmpty ? "" : " — \(node.help)"
+            return ("\(node.shortRole) \"\(node.label)\"\(helpNote) @(\(Int(node.center.x)),\(Int(node.center.y)))", false)
+
+        case "nearhand_list_skills":
+            let lines = skillStore.allSkills().map { s in
+                "- \(s.name) [\(s.category)]: \(s.summary) (trigger: \"\(s.triggerPhrase)\")"
             }
             return (lines.joined(separator: "\n"), false)
 

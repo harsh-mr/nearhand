@@ -231,18 +231,50 @@ case "guard":
         print("Redacted: \(SecretLeakGuard.redact(text, findings: findings))")
     }
 
+case "ui-tree":
+    let config = NearhandConfig.load()
+    let state = UITreeWalker().captureFrontmost(extraBlockedApps: config.blockedApps)
+    print(state.compactDescription(maxElements: 60))
+
+case "skills":
+    let skills = SkillStore().allSkills()
+    print("Nearhand Skills (\(skills.count)):")
+    for s in skills {
+        let kind = s.isBuiltIn ? "built-in" : "custom"
+        print("- [\(s.category) · \(kind)] \(s.name) — \(s.summary) (trigger: \"\(s.triggerPhrase)\")")
+    }
+
+case "organize":
+    let config = NearhandConfig.load()
+    let targetPath = args.count >= 2
+        ? (args[1] as NSString).expandingTildeInPath
+        : (config.watchedFolders.first ?? NSHomeDirectory() + "/Downloads")
+    let folderURL = URL(fileURLWithPath: targetPath, isDirectory: true)
+    let proposals = FileOrganizerHand().previewOrganize(folder: folderURL)
+    if proposals.isEmpty {
+        print("No loose files to organize in \(folderURL.path).")
+    } else {
+        print("Dry-run organize preview (\(proposals.count) file(s)) in \(folderURL.lastPathComponent):")
+        for p in proposals {
+            print("- \(URL(fileURLWithPath: p.sourcePath).lastPathComponent) -> \(p.category)/ (\(p.reason))")
+        }
+    }
+
 default:
     print("""
-    nearhand-cli — local utilities for Nearhand (v0.3 · Full Local AI Agent)
+    nearhand-cli — local utilities for Nearhand (v0.4 · Full Computer Use & Local Agent Ecosystem)
 
     Commands:
-      doctor                              Check permissions, AI brain, local DB, and config
+      doctor                              Check permissions, AI brain, Computer Use policy, and config
       index [folder]                      Pre-index a folder (default ~/Downloads)
       query --title ... --field ...       Test Smart Paste ranking from the terminal
       semantic "<query>"                  Run hybrid keyword + semantic vector search
       ask "<query>"                       Search local memory or parse an action
       agent "<goal>"                      Run the multi-step local AI agent loop
-      mcp [--allow-actions]               Start zero-leak JSON-RPC 2.0 MCP server over stdio
+      ui-tree                             Inspect clickable UI elements in the frontmost app
+      skills                              List built-in and custom workflow skills
+      organize [folder]                   Dry-run preview sorting loose Downloads into folders
+      mcp [--allow-actions]               Start zero-leak JSON-RPC 2.0 MCP server (9 tools) over stdio
       dictate-clean "<raw speech>"        Test offline filler & punctuation cleanup
       brief <transcript.txt>              Generate an offline meeting brief
       control "<command>"                 Dry-run App Control router & Safety Gate

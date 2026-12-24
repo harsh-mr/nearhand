@@ -43,6 +43,15 @@ final class NearhandAppState: ObservableObject {
     @Published var agentStatus: AgentRunStatus = .idle
     @Published var activeBrainSummary: String = ""
 
+    // Phase 6: Computer Use & Local Agent Ecosystem
+    @Published var actingPolicy: ComputerUseActingPolicy = .ask
+    @Published var skills: [NearhandSkill] = []
+    @Published var proactiveSuggestions: [ProactiveSuggestion] = []
+    @Published var lastUITreePreview: String = ""
+    @Published var pendingOrganizeProposals: [FileMoveProposal] = []
+    @Published var ecosystemStatusMessage: String?
+    @Published var mcpServers: [MCPServerConfig] = []
+
     let store: SQLiteStore
     let vault: PersonalVault
     let ranker: SuggestionRanker
@@ -60,10 +69,19 @@ final class NearhandAppState: ObservableObject {
     let meetingStore = MeetingSessionStore()
     let liveFormFiller = LiveFormFiller()
     let controlEngine = AppControlEngine()
+    let uiWalker = UITreeWalker()
+    let computerHands: ComputerUseHands
+    let fileOrganizer = FileOrganizerHand()
+    let shortcutsHand = ShortcutsHand()
+    let skillStore = SkillStore()
+    let preferencesStore = UserPreferencesStore()
+    let triggerEngine = ProactiveTriggerEngine()
+    let mcpClientConfigStore = MCPClientConfigStore()
     var brain: UnifiedLocalBrain
     var agentTools: AgentToolRegistry
     var agentOrchestrator: AgentOrchestrator
     var localBridge: LocalBridgeServer?
+    private var appActivationObserver: NSObjectProtocol?
 
     var onTriggerSmartPaste: (() -> Void)?
     var onTriggerAskBar: (() -> Void)?
@@ -82,6 +100,7 @@ final class NearhandAppState: ObservableObject {
         let folders = loadedConfig.watchedFolders.map { URL(fileURLWithPath: $0, isDirectory: true) }
         self.folderWatcher = FolderWatcher(store: db, folders: folders)
         self.clipboardWatcher = ClipboardWatcher(store: db)
+        self.computerHands = ComputerUseHands(auditLog: controlEngine.auditLog)
         let initialBrain = UnifiedLocalBrain(endpoint: loadedConfig.localBrainEndpoint, model: loadedConfig.localBrainModel)
         self.brain = initialBrain
         let initialTools = AgentToolRegistry(
@@ -90,11 +109,21 @@ final class NearhandAppState: ObservableObject {
             controlEngine: controlEngine,
             visionFallback: visionFallback,
             meetingStore: meetingStore,
+            uiWalker: uiWalker,
+            computerHands: computerHands,
+            fileOrganizer: fileOrganizer,
+            shortcutsHand: shortcutsHand,
+            skillStore: skillStore,
+            preferencesStore: preferencesStore,
+            mcpClientConfigStore: mcpClientConfigStore,
             config: loadedConfig
         )
         self.agentTools = initialTools
         self.agentOrchestrator = AgentOrchestrator(brain: initialBrain, tools: initialTools)
         self.activeBrainSummary = initialBrain.statusDescription()
+        self.actingPolicy = preferencesStore.load().actingPolicy
+        self.skills = skillStore.allSkills()
+        self.mcpServers = mcpClientConfigStore.load()
 
         inserter.onInternalClipboardWrite = { [weak self] in
             self?.clipboardWatcher.markInternalChange()
@@ -146,6 +175,19 @@ final class NearhandAppState: ObservableObject {
                 self?.agentStatus = status
                 self?.agentSteps = steps
                 self?.auditEntries = self?.controlEngine.auditLog.recent(limit: 30) ?? []
+            }
+        }
+
+        appActivationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            let bundle = app.bundleIdentifier ?? ""
+            let name = app.localizedName ?? ""
+            Task { @MainActor in
+                self?.handleAppActivated(bundleID: bundle, appName: name)
             }
         }
 
@@ -211,6 +253,13 @@ final class NearhandAppState: ObservableObject {
             controlEngine: controlEngine,
             visionFallback: visionFallback,
             meetingStore: meetingStore,
+            uiWalker: uiWalker,
+            computerHands: computerHands,
+            fileOrganizer: fileOrganizer,
+            shortcutsHand: shortcutsHand,
+            skillStore: skillStore,
+            preferencesStore: preferencesStore,
+            mcpClientConfigStore: mcpClientConfigStore,
             config: config
         )
         agentTools = updatedTools
@@ -615,6 +664,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         Task { @MainActor in
             self.setup()
         }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        WebAccessibilityWaker.shared.restoreAll()
     }
 
     @MainActor

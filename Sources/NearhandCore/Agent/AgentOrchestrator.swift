@@ -69,6 +69,13 @@ public enum DeterministicAgentPlanner {
         }
 
         // Step 1: route cleanly to the best local tool.
+        if let pointing = PointingIntentParser.parse(trimmed) {
+            if pointing == .click {
+                return AgentToolCall(thought: "Clicking the control under your cursor.", tool: "click_ui", arguments: ["under_mouse": "true"])
+            }
+            return AgentToolCall(thought: "Inspecting the control under your cursor.", tool: "describe_under_mouse")
+        }
+
         if lower.hasPrefix("remind me to ") || lower.hasPrefix("remind me ") || lower.hasPrefix("add reminder ") {
             let parsed = AskEngine.parseReminder(from: trimmed)
             var args = ["title": parsed?.title ?? trimmed]
@@ -76,8 +83,44 @@ public enum DeterministicAgentPlanner {
             return AgentToolCall(thought: "Creating an Apple Reminder (requires your approval).", tool: "create_reminder", arguments: args)
         }
 
+        if lower.contains("inspect ui") || lower.contains("ui tree") || lower.contains("what buttons") || lower.contains("list buttons") {
+            return AgentToolCall(thought: "Scanning clickable UI elements in the active window.", tool: "inspect_ui_tree")
+        }
+
         if lower.contains("read screen") || lower.contains("what's on my screen") || lower.contains("whats on my screen") {
             return AgentToolCall(thought: "Reading active window context safely.", tool: "read_screen")
+        }
+
+        if lower.contains("organize downloads") || lower.contains("sort downloads") || lower.contains("clean up downloads") {
+            return AgentToolCall(thought: "Previewing safe Downloads folder organization.", tool: "organize_downloads", arguments: ["apply": "false"])
+        }
+
+        if lower.hasPrefix("run shortcut ") {
+            let name = String(trimmed.dropFirst("run shortcut ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            return AgentToolCall(thought: "Preparing to run Apple Shortcut (requires approval).", tool: "run_shortcut", arguments: ["name": name])
+        }
+
+        if lower.hasPrefix("open http://") || lower.hasPrefix("open https://") {
+            let url = String(trimmed.dropFirst("open ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            return AgentToolCall(thought: "Opening web link (requires approval).", tool: "open_url", arguments: ["url": url])
+        }
+
+        if lower.hasPrefix("click ") || lower.hasPrefix("press button ") {
+            let prefix = lower.hasPrefix("click ") ? "click " : "press button "
+            let target = String(trimmed.dropFirst(prefix.count)).trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'")))
+            return AgentToolCall(thought: "Matching '\(target)' in the active window UI tree.", tool: "click_ui", arguments: ["label": target])
+        }
+
+        if lower.hasPrefix("type ") {
+            let text = String(trimmed.dropFirst("type ".count))
+            return AgentToolCall(thought: "Typing text safely into the active field.", tool: "type_ui", arguments: ["text": text])
+        }
+
+        if lower.hasPrefix("press ") {
+            let rawKeys = String(trimmed.dropFirst("press ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if KeyCombo.parse(rawKeys) != nil {
+                return AgentToolCall(thought: "Pressing keyboard shortcut \(rawKeys).", tool: "press_keys", arguments: ["keys": rawKeys])
+            }
         }
 
         if lower.contains("inspect form") || lower.contains("fill form") || lower.contains("check form") {
@@ -90,6 +133,10 @@ public enum DeterministicAgentPlanner {
 
         if lower.hasPrefix("scan ") || lower.contains("check secret") || lower.contains("leak") {
             return AgentToolCall(thought: "Scanning text for secrets locally.", tool: "scan_secrets", arguments: ["text": trimmed])
+        }
+
+        if ["expense pack", "travel check-in", "morning focus", "privacy checkup"].contains(where: { lower.contains($0) }) {
+            return AgentToolCall(thought: "Running matching everyday workflow skill.", tool: "run_skill", arguments: ["name": trimmed])
         }
 
         let parsedControl = AppControlRouter.parse(trimmed)
@@ -133,7 +180,7 @@ public final class AgentOrchestrator: @unchecked Sendable {
 
     public var onUpdate: ((AgentRunStatus, [AgentStepRecord]) -> Void)?
 
-    public init(brain: LocalBrainProvider, tools: AgentToolRegistry, maxSteps: Int = 8) {
+    public init(brain: LocalBrainProvider, tools: AgentToolRegistry, maxSteps: Int = 12) {
         self.brain = brain
         self.tools = tools
         self.maxSteps = max(1, maxSteps)
@@ -291,6 +338,7 @@ public final class AgentOrchestrator: @unchecked Sendable {
         """
         let prompt = """
         Goal: \(goal)
+        Preferences: \(tools.preferencesStore.promptSummary())
         Available tools:
         \(AgentToolRegistry.promptCatalog())
         Previous steps:

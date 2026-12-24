@@ -46,9 +46,14 @@ jobs:
           ./dist/Nearhand.app/Contents/MacOS/nearhand-cli control "tile left"
           ./dist/Nearhand.app/Contents/MacOS/nearhand-cli control "sudo rm -rf /"
           ./dist/Nearhand.app/Contents/MacOS/nearhand-cli semantic "cab bill"
+          ./dist/Nearhand.app/Contents/MacOS/nearhand-cli skills
+          ORG_TMP=$(mktemp -d)
+          touch "$ORG_TMP/Uber_Receipt.pdf" "$ORG_TMP/IndiGo_Ticket.pdf"
+          ./dist/Nearhand.app/Contents/MacOS/nearhand-cli organize "$ORG_TMP"
+          rm -rf "$ORG_TMP"
           ./dist/Nearhand.app/Contents/MacOS/nearhand-cli agent "scan sk-proj-1234567890abcdefghijklmnop"
           printf '%s\n%s\n' \
             '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
             '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
             | ./dist/Nearhand.app/Contents/MacOS/nearhand-cli mcp \
-            | python3 -c "import json,sys; lines=[json.loads(l) for l in sys.stdin if l.strip()]; assert len(lines)==2; assert lines[0]['result']['protocolVersion']=='2024-11-05'; assert len(lines[1]['result']['tools'])==6; print('MCP smoke test OK')"
+            | python3 -c "import json,sys; lines=[json.loads(l) for l in sys.stdin if l.strip()]; assert len(lines)==2; assert lines[0]['result']['protocolVersion']=='2024-11-05'; assert len(lines[1]['result']['tools'])==9; print('MCP smoke test OK (9 tools)')"

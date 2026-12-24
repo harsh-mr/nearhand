@@ -49,7 +49,7 @@ final class MCPServerTests: XCTestCase {
         let listResp = try decodeJSON(await server.handleLine(#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#))
         let listResult = try XCTUnwrap(listResp["result"] as? [String: Any])
         let tools = try XCTUnwrap(listResult["tools"] as? [[String: Any]])
-        XCTAssertEqual(tools.count, 6)
+        XCTAssertEqual(tools.count, 9)
     }
 
     func testSearchMemoryMasksTouchIDAndRedactsSecretsAndVaultValues() async throws {
@@ -155,5 +155,44 @@ final class MCPServerTests: XCTestCase {
         XCTAssertFalse(liveErr)
         XCTAssertTrue(executed)
         XCTAssertTrue(liveText.contains("Executed"))
+    }
+
+    func testUITreePointingAndSkillsTools() async throws {
+        let (server, _, dir) = try makeServer()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        server.uiTreeReader = {
+            ScreenUIState(
+                appName: "Safari",
+                bundleID: "com.apple.Safari",
+                windowTitle: "Check-In",
+                elements: [UIElementNode(id: "e1", role: "AXButton", label: "Continue", frame: CGRect(x: 100, y: 100, width: 80, height: 30))]
+            )
+        }
+        let uiResp = try decodeJSON(await server.handleLine(#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"nearhand_inspect_ui_tree","arguments":{}}}"#))
+        let (uiText, uiErr) = try toolText(uiResp)
+        XCTAssertFalse(uiErr)
+        XCTAssertTrue(uiText.contains("Continue"))
+
+        server.uiTreeReader = {
+            ScreenUIState(appName: "1Password", bundleID: "com.1password.1password", windowTitle: "Vault")
+        }
+        let blockedUI = try decodeJSON(await server.handleLine(#"{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"nearhand_inspect_ui_tree","arguments":{}}}"#))
+        let (blockedText, blockedErr) = try toolText(blockedUI)
+        XCTAssertTrue(blockedErr)
+        XCTAssertEqual(blockedText, "[BLOCKED_PROTECTED_CONTEXT]")
+
+        server.underMouseReader = {
+            UIElementNode(id: "cursor", role: "AXButton", label: "Export PDF", help: "Saves document as PDF", frame: CGRect(x: 40, y: 60, width: 100, height: 28))
+        }
+        let ptrResp = try decodeJSON(await server.handleLine(#"{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"nearhand_describe_under_mouse","arguments":{}}}"#))
+        let (ptrText, ptrErr) = try toolText(ptrResp)
+        XCTAssertFalse(ptrErr)
+        XCTAssertTrue(ptrText.contains("Export PDF"))
+
+        let skillsResp = try decodeJSON(await server.handleLine(#"{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"nearhand_list_skills","arguments":{}}}"#))
+        let (skillsText, skillsErr) = try toolText(skillsResp)
+        XCTAssertFalse(skillsErr)
+        XCTAssertTrue(skillsText.contains("Expense Pack"))
     }
 }

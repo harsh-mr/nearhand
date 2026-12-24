@@ -203,4 +203,48 @@ final class AgentOrchestratorTests: XCTestCase {
         XCTAssertFalse(fallback.isEmpty)
         XCTAssertEqual(fallback.decisions.count, 1)
     }
+
+    func testComputerUseClickSafetyPointingAndOrganizePreview() async throws {
+        let brain = DeterministicBrain()
+        let (orch, tools, _, dir) = try makeFixture(brain: brain)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let sendBtn = UIElementNode(id: "e1", role: "AXButton", label: "Send", frame: CGRect(x: 50, y: 50, width: 60, height: 28))
+        let nextBtn = UIElementNode(id: "e2", role: "AXButton", label: "Next", frame: CGRect(x: 150, y: 50, width: 60, height: 28))
+        tools.uiTreeReader = {
+            ScreenUIState(appName: "Safari", bundleID: "com.apple.Safari", windowTitle: "Checkout", elements: [sendBtn, nextBtn])
+        }
+        try tools.preferencesStore.setActingPolicy(.allowRoutine)
+
+        // Sensitive button pauses even under allowRoutine
+        let pausedSend = await orch.run(goal: "Click Send")
+        guard case .awaitingApproval(let step) = pausedSend else {
+            return XCTFail("Expected awaitingApproval for Click Send, got \(pausedSend)")
+        }
+        XCTAssertEqual(step.tool, "click_ui")
+
+        // Pointing describe works deterministically
+        tools.underMouseReader = {
+            UIElementNode(id: "cursor", role: "AXButton", label: "Upload Receipt", frame: CGRect(x: 10, y: 20, width: 100, height: 30))
+        }
+        let descStatus = await orch.run(goal: "What am I pointing at?")
+        guard case .completed(let desc) = descStatus else {
+            return XCTFail("Expected completed describe, got \(descStatus)")
+        }
+        XCTAssertTrue(desc.contains("Upload Receipt"))
+
+        // type_ui pauses when secret is detected
+        let secretType = await orch.run(goal: "type sk-proj-1234567890abcdefghijklmnop")
+        guard case .awaitingApproval(let typeStep) = secretType else {
+            return XCTFail("Expected awaitingApproval for secret type_ui, got \(secretType)")
+        }
+        XCTAssertEqual(typeStep.tool, "type_ui")
+
+        // organize_downloads preview works safely without moving files
+        let sampleReceipt = dir.appendingPathComponent("Uber_Invoice.pdf")
+        try Data("x".utf8).write(to: sampleReceipt)
+        let previewOut = await tools.execute(AgentToolCall(tool: "organize_downloads", arguments: ["folder": dir.path, "apply": "false"]))
+        XCTAssertTrue(previewOut.text.contains("Receipts/"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sampleReceipt.path))
+    }
 }

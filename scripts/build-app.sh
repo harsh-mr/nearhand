@@ -7,7 +7,7 @@ APP="$DIST/Nearhand.app"
 CONTENTS="$APP/Contents"
 MACOS="$CONTENTS/MacOS"
 RESOURCES="$CONTENTS/Resources"
-VERSION="${NEARHAND_VERSION:-0.3.0}"
+VERSION="${NEARHAND_VERSION:-0.4.0}"
 
 echo "Building Nearhand release binaries…"
 swift build --package-path "$ROOT" -c release

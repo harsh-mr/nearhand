@@ -13,6 +13,9 @@ struct MainWindowView: View {
             AgentTab(state: state)
                 .tabItem { Label("Agent", systemImage: "cpu") }
 
+            EcosystemTab(state: state)
+                .tabItem { Label("Ecosystem", systemImage: "square.grid.2x2") }
+
             VaultTab(state: state)
                 .tabItem { Label("Vault", systemImage: "lock.shield") }
 
@@ -302,7 +305,179 @@ private struct AgentTab: View {
     }
 }
 
-// MARK: - Tab 3: Personal Vault
+// MARK: - Tab 3: Computer Use & Local Agent Ecosystem
+
+private struct EcosystemTab: View {
+    @ObservedObject var state: NearhandAppState
+    @State private var skillName: String = ""
+    @State private var skillTrigger: String = ""
+    @State private var skillTool: String = "search_memory"
+    @State private var skillArg: String = ""
+    @State private var mcpName: String = ""
+    @State private var mcpCommand: String = ""
+    @State private var mcpArgs: String = ""
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Computer Use & Local Agent Ecosystem")
+                            .font(.title3.weight(.semibold))
+                        Text("Proactive suggestions, everyday workflow skills, UI-tree control, safe Downloads organizer, and external MCP clients.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+
+                if let msg = state.ecosystemStatusMessage {
+                    Text(msg)
+                        .font(.caption)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.12)))
+                }
+
+                if !state.proactiveSuggestions.isEmpty {
+                    GroupBox("Proactive Suggestions") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(state.proactiveSuggestions) { suggestion in
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(suggestion.title).font(.caption.weight(.semibold))
+                                        Text(suggestion.detail).font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Button("Run") { state.handleProactiveSuggestion(suggestion) }
+                                        .controlSize(.small)
+                                        .buttonStyle(.borderedProminent)
+                                    Button("Dismiss") { state.dismissProactiveSuggestion(id: suggestion.id) }
+                                        .controlSize(.small)
+                                }
+                            }
+                        }
+                        .padding(4)
+                    }
+                }
+
+                GroupBox("Computer Use Controls (Skyfall-Inspired, Safety-Gated)") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Picker("Acting Policy", selection: Binding(
+                            get: { state.actingPolicy },
+                            set: { state.setActingPolicy($0) }
+                        )) {
+                            ForEach(ComputerUseActingPolicy.allCases, id: \.self) { policy in
+                                Text(policy.title).tag(policy)
+                            }
+                        }
+                        HStack {
+                            Button("Inspect Active UI Tree") { state.inspectActiveUITree() }
+                            Button("Preview Organize Downloads") { state.previewOrganizeDownloads() }
+                            if !state.pendingOrganizeProposals.isEmpty {
+                                Button("Apply (\(state.pendingOrganizeProposals.count) moves)") { state.applyOrganizeProposals() }
+                                    .buttonStyle(.borderedProminent)
+                            }
+                            Button("Undo Last Move") { state.undoLastOrganize() }
+                        }
+                        if !state.lastUITreePreview.isEmpty {
+                            Text(state.lastUITreePreview)
+                                .font(.caption2.monospaced())
+                                .lineLimit(8)
+                                .textSelection(.enabled)
+                                .padding(6)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.08)))
+                        }
+                        if !state.pendingOrganizeProposals.isEmpty {
+                            VStack(alignment: .leading, spacing: 2) {
+                                ForEach(state.pendingOrganizeProposals.prefix(8)) { prop in
+                                    Text("• \(URL(fileURLWithPath: prop.sourcePath).lastPathComponent) → \(prop.category)/")
+                                        .font(.caption.monospaced())
+                                }
+                            }
+                        }
+                    }
+                    .padding(6)
+                }
+
+                GroupBox("Everyday Workflow Skills (\(state.skills.count))") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(state.skills) { skill in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text(skill.name).font(.subheadline.weight(.medium))
+                                        Text(skill.category).font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                    Text(skill.summary).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button("Run") { state.runSkill(skill) }.controlSize(.small)
+                            }
+                        }
+                        Divider()
+                        HStack(spacing: 6) {
+                            TextField("Skill name", text: $skillName).textFieldStyle(.roundedBorder)
+                            TextField("Trigger phrase", text: $skillTrigger).textFieldStyle(.roundedBorder)
+                            Picker("", selection: $skillTool) {
+                                Text("search_memory").tag("search_memory")
+                                Text("run_app_action").tag("run_app_action")
+                                Text("inspect_ui_tree").tag("inspect_ui_tree")
+                            }
+                            .frame(width: 135)
+                            TextField("Query / cmd", text: $skillArg).textFieldStyle(.roundedBorder)
+                            Button("Add") {
+                                state.addCustomSkill(name: skillName, trigger: skillTrigger, tool: skillTool, queryArg: skillArg)
+                                skillName = ""
+                                skillTrigger = ""
+                                skillArg = ""
+                            }
+                            .disabled(skillName.isEmpty || skillTrigger.isEmpty)
+                        }
+                    }
+                    .padding(6)
+                }
+
+                GroupBox("Connected Local MCP Servers (Client Mode)") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Connect local MCP servers (GitHub, Notion, Linear, Slack, SQLite). Outputs are scrubbed by Secret-Leak Guard.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        ForEach(state.mcpServers) { srv in
+                            HStack {
+                                Text(srv.name).font(.caption.weight(.semibold))
+                                Text(srv.command).font(.caption2.monospaced()).foregroundStyle(.secondary)
+                                Spacer()
+                                Button(role: .destructive) {
+                                    state.removeMCPServer(id: srv.id)
+                                } label: {
+                                    Image(systemName: "trash")
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                        HStack(spacing: 6) {
+                            TextField("Name (e.g. github)", text: $mcpName).textFieldStyle(.roundedBorder)
+                            TextField("Executable path", text: $mcpCommand).textFieldStyle(.roundedBorder)
+                            TextField("Args", text: $mcpArgs).textFieldStyle(.roundedBorder)
+                            Button("Add") {
+                                state.addMCPServer(name: mcpName, command: mcpCommand, argsText: mcpArgs)
+                                mcpName = ""
+                                mcpCommand = ""
+                                mcpArgs = ""
+                            }
+                            .disabled(mcpName.isEmpty || mcpCommand.isEmpty)
+                        }
+                    }
+                    .padding(6)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Tab 4: Personal Vault
 
 private struct VaultTab: View {
     @ObservedObject var state: NearhandAppState
